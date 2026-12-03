@@ -1,0 +1,178 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Prisma Schema — Project & Task Management
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+/// Role of a member within a Workspace
+enum Role {
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+/// Lifecycle status of a Task
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+}
+
+/// Urgency priority of a Task
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+// ─── User ─────────────────────────────────────────────────────────────────────
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String
+  password  String
+  avatarUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  ownedWorkspaces      Workspace[]       @relation("WorkspaceOwner")
+  workspaceMemberships WorkspaceMember[]
+  ownedProjects        Project[]         @relation("ProjectOwner")
+  createdTasks         Task[]            @relation("TaskCreator")
+  assignedTasks        Task[]            @relation("TaskAssignee")
+  activityLogs         ActivityLog[]
+
+  @@map("users")
+}
+
+// ─── Workspace ────────────────────────────────────────────────────────────────
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  /// URL-safe unique identifier (e.g. "my-team")
+  slug      String   @unique
+  ownerId   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  owner        User              @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members      WorkspaceMember[]
+  projects     Project[]
+  activityLogs ActivityLog[]
+
+  @@map("workspaces")
+}
+
+// ─── WorkspaceMember ──────────────────────────────────────────────────────────
+
+model WorkspaceMember {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        Role     @default(MEMBER)
+  joinedAt    DateTime @default(now())
+
+  // Relations
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Each user can only appear once per workspace
+  @@unique([workspaceId, userId])
+  @@map("workspace_members")
+}
+
+// ─── Project ──────────────────────────────────────────────────────────────────
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  workspaceId String
+  ownerId     String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// Restrict deletion of a user who owns a project — reassign first
+  owner     User      @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  tasks     Task[]
+
+  @@index([workspaceId])
+  @@map("projects")
+}
+
+// ─── Task ─────────────────────────────────────────────────────────────────────
+
+model Task {
+  id          String     @id @default(cuid())
+  title       String
+  description String?
+  status      TaskStatus @default(TODO)
+  priority    Priority   @default(MEDIUM)
+  workspaceId String
+  projectId   String
+  /// Optional — task may be unassigned
+  assigneeId  String?
+  creatorId   String
+  dueDate     DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  // Relations
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  /// Null-out assigneeId if the user is deleted rather than cascade-deleting tasks
+  assignee     User?         @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  /// Restrict deletion of a user who created a task — reassign first
+  creator      User          @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  activityLogs ActivityLog[]
+
+  /// Fast filtered queries: "all tasks in workspace X with status Y"
+  @@index([workspaceId, status])
+  @@index([projectId])
+  @@map("tasks")
+}
+
+// ─── ActivityLog ─────────────────────────────────────────────────────────────
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  /// Human-readable action verb, e.g. "task.created", "task.status_changed"
+  action      String
+  /// Type of entity affected, e.g. "Task", "Project", "WorkspaceMember"
+  entityType  String
+  /// ID of the affected entity
+  entityId    String
+  workspaceId String
+  userId      String
+  /// Optional direct FK to Task for task-scoped log queries
+  taskId      String?
+  /// Arbitrary JSON snapshot (e.g. { from: "TODO", to: "IN_PROGRESS" })
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  // Relations
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Null-out taskId if the task is deleted; don't cascade-delete the log
+  task      Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId])
+  @@index([entityId])
+  @@map("activity_logs")
+}
