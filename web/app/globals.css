@@ -97,3 +97,10 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+@layer base {
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: hsl(var(--accent));
+  }
+}

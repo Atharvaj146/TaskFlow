@@ -10,7 +10,7 @@ import { useAuth } from '@/components/providers/auth';
 import { useMyRole } from '@/lib/hooks';
 import { projectPath, qk, removeBoardTask, useComments, useTask, useTaskActivity, useTaskCacheWriter, useWorkspace } from '@/lib/queries';
 import type { Activity, Board, Comment, Member, Task } from '@/lib/types';
-import { cn, formatDateTime, timeAgo } from '@/lib/utils';
+import { cn, dueState, formatDate, formatDateTime, timeAgo } from '@/lib/utils';
 import { Avatar, Skeleton } from '@/components/ui/atoms';
 import { Button } from '@/components/ui/button';
 import { Sheet } from '@/components/ui/dialog';
@@ -186,15 +186,31 @@ function TaskDetail({
           </div>
           <div className={property}>
             <span className={propertyLabel}>Due date</span>
-            <div className="flex items-center">
-              <CalendarDays className="ml-2 h-3.5 w-3.5 text-muted-foreground" />
-              <input
-                type="date"
-                disabled={!canEdit}
-                value={task.dueDate ? task.dueDate.slice(0, 10) : ''}
-                onChange={(e) => save({ dueDate: e.target.value ? new Date(`${e.target.value}T12:00:00`).toISOString() : null })}
-                className="h-7 rounded-md bg-transparent px-2 text-sm outline-none hover:bg-muted"
-              />
+            <div className="flex items-center gap-1">
+              <label
+                className={cn(
+                  'relative flex h-7 items-center gap-2 rounded-md px-2 text-sm focus-within:ring-2 focus-within:ring-ring',
+                  canEdit && 'cursor-pointer hover:bg-muted',
+                  !task.dueDate ? 'text-muted-foreground' : dueState(task.dueDate, task.status === 'DONE') === 'overdue' && 'text-danger'
+                )}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                {task.dueDate ? formatDate(task.dueDate) : 'No due date'}
+                <input
+                  type="date"
+                  aria-label="Due date"
+                  disabled={!canEdit}
+                  value={task.dueDate ? task.dueDate.slice(0, 10) : ''}
+                  onClick={(e) => e.currentTarget.showPicker?.()}
+                  onChange={(e) => save({ dueDate: e.target.value ? new Date(`${e.target.value}T12:00:00`).toISOString() : null })}
+                  className="absolute inset-0 cursor-pointer opacity-0 disabled:cursor-default"
+                />
+              </label>
+              {task.dueDate && canEdit && (
+                <Button size="icon-sm" variant="ghost" aria-label="Clear due date" onClick={() => save({ dueDate: null })}>
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
             </div>
           </div>
           {roadmapEnabled && (

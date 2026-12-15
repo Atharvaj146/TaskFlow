@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { FlaskConical } from 'lucide-react';
 import { api, ApiError, errorMessage } from '@/lib/api';
 import { useAuth } from '@/components/providers/auth';
+import { useSlow } from '@/lib/hooks';
 import { GithubIcon as Github, Logo } from '@/components/ui/atoms';
 import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/input';
@@ -23,11 +24,14 @@ function safeNext(value: string | null) {
   return value && value.startsWith('/') && !value.startsWith('//') ? value : '/dashboard';
 }
 
+const WAKING = 'Waking up the free-tier server — the first request can take up to a minute.';
+
 export function DemoButton({ className, size = 'lg' }: { className?: string; size?: 'md' | 'lg' }) {
   const { startDemo } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const slow = useSlow(busy);
   return (
     <div className={className}>
       <Button
@@ -50,6 +54,7 @@ export function DemoButton({ className, size = 'lg' }: { className?: string; siz
         {!busy && <FlaskConical className="h-4 w-4" />} Try the live demo
       </Button>
       {error && <p className="mt-2 text-center text-xs text-danger">{error}</p>}
+      {slow && !error && <p className="mt-2 text-center text-xs text-muted-foreground">{WAKING}</p>}
     </div>
   );
 }
@@ -65,6 +70,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<ApiError | null>(params.get('error') ? new ApiError(params.get('error')!, 400) : null);
   const [busy, setBusy] = useState(false);
+  const slow = useSlow(busy);
 
   useEffect(() => {
     if (user) router.replace(next);
@@ -140,6 +146,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
           <Button type="submit" size="lg" variant={providers?.github ? 'secondary' : 'primary'} className="w-full justify-center" loading={busy}>
             {isLogin ? 'Sign in' : 'Create account'}
           </Button>
+          {slow && <p className="text-center text-xs text-muted-foreground">{WAKING}</p>}
         </form>
 
         <p className="mt-6 text-center text-sm text-muted-foreground">

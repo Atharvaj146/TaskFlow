@@ -55,3 +55,17 @@ export const intents = {
 };
 
 export const LAST_WORKSPACE_KEY = 'tf:last-workspace';
+
+/** True once `busy` has lasted longer than `ms` — used to explain free-tier cold starts. */
+export function useSlow(busy: boolean, ms = 4000) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!busy) {
+      setSlow(false);
+      return;
+    }
+    const t = setTimeout(() => setSlow(true), ms);
+    return () => clearTimeout(t);
+  }, [busy, ms]);
+  return slow;
+}
