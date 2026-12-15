@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { ArrowRight, BarChart3, GitPullRequest, Globe, History, Keyboard, Zap } from 'lucide-react';
 import { DemoButton } from '@/components/app/auth-form';
+import { LandingNav } from '@/components/app/landing-nav';
 import { GithubIcon as Github, Logo } from '@/components/ui/atoms';
 
 const REPO = 'https://github.com/Atharvaj146/TaskFlow';
@@ -112,12 +113,7 @@ export default function Landing() {
             </a>
           </nav>
           <div className="ml-auto flex items-center gap-2">
-            <Link href="/login" className="rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground">
-              Sign in
-            </Link>
-            <Link href="/register" className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90">
-              Get started
-            </Link>
+            <LandingNav />
           </div>
         </div>
       </header>
