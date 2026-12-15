@@ -1,187 +1,241 @@
-import { Router, Request, Response } from 'express';
-import { Role } from '@prisma/client';
+import { Router, Request } from 'express';
+import { FeedbackStatus, Prisma, Role } from '@prisma/client';
+import { z } from 'zod';
 import { prisma } from '../lib/prisma';
-import { requireWorkspaceRole } from '../middleware/workspace.middleware';
-import { createProjectSchema, updateProjectSchema } from '../schemas/project.schema';
+import { conflict, forbidden, notFound } from '../lib/errors';
+import { USER_PUBLIC_SELECT } from '../lib/serialize';
+import { ALL_ROLES, EDITOR_ROLES, requireWorkspaceRole } from '../middleware/workspace.middleware';
+import { parse } from '../middleware/validate';
+import { createProjectSchema, roadmapSettingsSchema, updateProjectSchema } from '../schemas/project.schema';
+import { logActivity } from '../services/activity.service';
+import { createTask } from '../services/task.service';
+import { emitToWorkspace } from '../socket/io';
 import taskRoutes from './task.routes';
+import insightsRoutes from './insights.routes';
+import githubRoutes from './github.routes';
+import { param } from '../lib/params';
 
 const router: Router = Router({ mergeParams: true });
 
-const PROJECT_INCLUDE = {
-  owner: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      avatarUrl: true,
-    },
-  },
-  _count: {
-    select: {
-      tasks: true,
-    },
-  },
-} as const;
+export const PROJECT_INCLUDE = {
+  owner: { select: USER_PUBLIC_SELECT },
+  github: { select: { repoFullName: true } },
+  _count: { select: { tasks: true, feedback: { where: { status: FeedbackStatus.NEW } } } },
+} satisfies Prisma.ProjectInclude;
 
-// Mount task routes under /workspaces/:workspaceId/projects/:projectId/tasks
 router.use('/:projectId/tasks', taskRoutes);
+router.use('/:projectId/insights', insightsRoutes);
+router.use('/:projectId/github', githubRoutes);
 
-// POST /workspaces/:workspaceId/projects
-router.post(
-  '/',
-  requireWorkspaceRole([Role.ADMIN, Role.MEMBER]),
-  async (req: Request, res: Response) => {
-    const parseResult = createProjectSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      return res.status(400).json({
-        error: 'Validation error',
-        details: parseResult.error.flatten().fieldErrors,
-      });
-    }
+/** "Website Redesign" → WEBS, de-duplicated inside the workspace (WEBS2, WEBS3…). */
+async function uniqueProjectKey(workspaceId: string, name: string, requested?: string): Promise<string> {
+  if (requested) {
+    const taken = await prisma.project.findFirst({ where: { workspaceId, key: requested }, select: { id: true } });
+    if (taken) throw conflict(`Key "${requested}" is already used by another project in this workspace`);
+    return requested;
+  }
+  const letters = name.replace(/[^A-Za-z]/g, '').toUpperCase();
+  const base = letters.length >= 2 ? letters.slice(0, 4) : 'PRJ';
+  const existing = new Set(
+    (
+      await prisma.project.findMany({ where: { workspaceId, key: { startsWith: base } }, select: { key: true } })
+    ).map((p) => p.key)
+  );
+  if (!existing.has(base)) return base;
+  for (let i = 2; i < 100; i++) if (!existing.has(`${base}${i}`)) return `${base}${i}`;
+  throw conflict('Could not generate a unique project key — please choose one');
+}
 
-    const { workspaceId } = req.params;
-    const userId = req.user!.id;
-    const { name, description } = parseResult.data;
+async function loadProject(req: Request) {
+  const project = await prisma.project.findFirst({
+    where: { id: param(req, 'projectId'), workspaceId: param(req, 'workspaceId') },
+    include: PROJECT_INCLUDE,
+  });
+  if (!project) throw notFound('Project not found in this workspace');
+  return project;
+}
 
-    try {
-      const project = await prisma.project.create({
-        data: {
-          name,
-          description: description ?? null,
-          workspaceId: workspaceId!,
-          ownerId: userId,
-        },
-        include: PROJECT_INCLUDE,
-      });
+function assertOwnerOrAdmin(req: Request, ownerId: string, action: string) {
+  if (req.workspaceMember!.role !== Role.ADMIN && ownerId !== req.user!.id) {
+    throw forbidden(`Only the project owner or a workspace admin can ${action}`);
+  }
+}
 
-      return res.status(201).json({ project });
-    } catch (error) {
-      console.error('Error creating project:', error);
-      return res.status(500).json({ error: 'Internal server error creating project' });
+// ─── CRUD ────────────────────────────────────────────────────────────────────
+
+router.post('/', requireWorkspaceRole(EDITOR_ROLES), async (req, res) => {
+  const input = parse(createProjectSchema, req.body);
+  const workspaceId = param(req, 'workspaceId');
+  const userId = req.user!.id;
+  const key = await uniqueProjectKey(workspaceId, input.name, input.key);
+
+  const project = await prisma.$transaction(async (tx) => {
+    const created = await tx.project.create({
+      data: { name: input.name, description: input.description ?? null, key, workspaceId, ownerId: userId },
+      include: PROJECT_INCLUDE,
+    });
+    await logActivity(tx, {
+      action: 'project.created',
+      entityType: 'Project',
+      entityId: created.id,
+      workspaceId,
+      projectId: created.id,
+      userId,
+      metadata: { name: created.name, key },
+    });
+    return created;
+  });
+
+  emitToWorkspace(workspaceId, 'project:created', { workspaceId, project, actorId: userId });
+  res.status(201).json({ project });
+});
+
+router.get('/', requireWorkspaceRole(ALL_ROLES), async (req, res) => {
+  const projects = await prisma.project.findMany({
+    where: { workspaceId: param(req, 'workspaceId') },
+    include: PROJECT_INCLUDE,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  });
+  res.json({ projects });
+});
+
+router.get('/:projectId', requireWorkspaceRole(ALL_ROLES), async (req, res) => {
+  res.json({ project: await loadProject(req) });
+});
+
+router.patch('/:projectId', requireWorkspaceRole(EDITOR_ROLES), async (req, res) => {
+  const input = parse(updateProjectSchema, req.body);
+  const existing = await loadProject(req);
+  const workspaceId = param(req, 'workspaceId');
+
+  const project = await prisma.$transaction(async (tx) => {
+    const updated = await tx.project.update({ where: { id: existing.id }, data: input, include: PROJECT_INCLUDE });
+    await logActivity(tx, {
+      action: 'project.updated',
+      entityType: 'Project',
+      entityId: existing.id,
+      workspaceId,
+      projectId: existing.id,
+      userId: req.user!.id,
+      metadata: input as Prisma.InputJsonValue,
+    });
+    return updated;
+  });
+
+  emitToWorkspace(workspaceId, 'project:updated', { workspaceId, project, actorId: req.user!.id });
+  res.json({ project });
+});
+
+router.delete('/:projectId', requireWorkspaceRole(EDITOR_ROLES), async (req, res) => {
+  const existing = await loadProject(req);
+  assertOwnerOrAdmin(req, existing.ownerId, 'delete it');
+  const workspaceId = param(req, 'workspaceId');
+
+  await prisma.$transaction(async (tx) => {
+    await tx.project.delete({ where: { id: existing.id } });
+    await logActivity(tx, {
+      action: 'project.deleted',
+      entityType: 'Project',
+      entityId: existing.id,
+      workspaceId,
+      projectId: existing.id,
+      userId: req.user!.id,
+      metadata: { name: existing.name, key: existing.key },
+    });
+  });
+
+  emitToWorkspace(workspaceId, 'project:deleted', { workspaceId, projectId: existing.id, actorId: req.user!.id });
+  res.json({ message: 'Project deleted successfully' });
+});
+
+// ─── Public roadmap settings ─────────────────────────────────────────────────
+
+router.patch('/:projectId/roadmap', requireWorkspaceRole(EDITOR_ROLES), async (req, res) => {
+  const input = parse(roadmapSettingsSchema, req.body);
+  const existing = await loadProject(req);
+  assertOwnerOrAdmin(req, existing.ownerId, 'change roadmap settings');
+
+  let publicSlug = input.publicSlug ?? existing.publicSlug;
+  if (input.publicSlug) {
+    const taken = await prisma.project.findFirst({
+      where: { publicSlug: input.publicSlug, id: { not: existing.id } },
+      select: { id: true },
+    });
+    if (taken) throw conflict('That public URL is already taken');
+  }
+  if (!publicSlug && input.isPublic) {
+    const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: existing.workspaceId }, select: { slug: true } });
+    const base = `${ws.slug}-${existing.key.toLowerCase()}`;
+    publicSlug = base;
+    for (let i = 2; await prisma.project.findFirst({ where: { publicSlug }, select: { id: true } }); i++) {
+      publicSlug = `${base}-${i}`;
     }
   }
-);
 
-// GET /workspaces/:workspaceId/projects
-router.get(
-  '/',
-  requireWorkspaceRole([Role.ADMIN, Role.MEMBER, Role.VIEWER]),
-  async (req: Request, res: Response) => {
-    const { workspaceId } = req.params;
+  const project = await prisma.project.update({
+    where: { id: existing.id },
+    data: {
+      ...(input.isPublic !== undefined ? { isPublic: input.isPublic } : {}),
+      ...(input.acceptFeedback !== undefined ? { acceptFeedback: input.acceptFeedback } : {}),
+      publicSlug,
+    },
+    include: PROJECT_INCLUDE,
+  });
+  emitToWorkspace(existing.workspaceId, 'project:updated', { workspaceId: existing.workspaceId, project, actorId: req.user!.id });
+  res.json({ project });
+});
 
-    try {
-      const projects = await prisma.project.findMany({
-        where: { workspaceId: workspaceId! },
-        include: PROJECT_INCLUDE,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      });
+// ─── Feedback triage (submissions from the public roadmap) ───────────────────
 
-      return res.json({ projects });
-    } catch (error) {
-      console.error('Error fetching projects:', error);
-      return res.status(500).json({ error: 'Internal server error fetching projects' });
-    }
-  }
-);
+const feedbackQuery = z.object({ status: z.nativeEnum(FeedbackStatus).optional() });
 
-// GET /workspaces/:workspaceId/projects/:projectId
-router.get(
-  '/:projectId',
-  requireWorkspaceRole([Role.ADMIN, Role.MEMBER, Role.VIEWER]),
-  async (req: Request, res: Response) => {
-    const { workspaceId, projectId } = req.params;
+router.get('/:projectId/feedback', requireWorkspaceRole(ALL_ROLES), async (req, res) => {
+  const { status } = parse(feedbackQuery, req.query);
+  const project = await loadProject(req);
+  const feedback = await prisma.feedbackItem.findMany({
+    where: { projectId: project.id, ...(status ? { status } : {}) },
+    select: { id: true, title: true, body: true, authorName: true, status: true, taskId: true, createdAt: true },
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+  });
+  res.json({ feedback });
+});
 
-    try {
-      const project = await prisma.project.findFirst({
-        where: {
-          id: projectId!,
-          workspaceId: workspaceId!,
-        },
-        include: PROJECT_INCLUDE,
-      });
+router.post('/:projectId/feedback/:feedbackId/accept', requireWorkspaceRole(EDITOR_ROLES), async (req, res) => {
+  const project = await loadProject(req);
+  const feedbackId = param(req, 'feedbackId');
 
-      if (!project) {
-        return res.status(404).json({ error: 'Project not found in this workspace' });
-      }
+  // Claim atomically so two teammates clicking "Accept" can't create two tasks.
+  const { count } = await prisma.feedbackItem.updateMany({
+    where: { id: feedbackId, projectId: project.id, status: FeedbackStatus.NEW },
+    data: { status: FeedbackStatus.ACCEPTED },
+  });
+  if (count === 0) throw conflict('This feedback was already triaged');
 
-      return res.json({ project });
-    } catch (error) {
-      console.error('Error fetching project:', error);
-      return res.status(500).json({ error: 'Internal server error fetching project' });
-    }
-  }
-);
+  const item = await prisma.feedbackItem.findUniqueOrThrow({ where: { id: feedbackId } });
+  const credit = item.authorName ? `Submitted via the public roadmap by ${item.authorName}.` : 'Submitted via the public roadmap.';
+  const task = await createTask({
+    workspaceId: project.workspaceId,
+    projectId: project.id,
+    userId: req.user!.id,
+    input: {
+      title: item.title,
+      description: [item.body, credit].filter(Boolean).join('\n\n'),
+      isPublic: true,
+    },
+  });
+  const feedback = await prisma.feedbackItem.update({ where: { id: feedbackId }, data: { taskId: task.id } });
+  res.status(201).json({ feedback, task });
+});
 
-// PATCH /workspaces/:workspaceId/projects/:projectId
-router.patch(
-  '/:projectId',
-  requireWorkspaceRole([Role.ADMIN, Role.MEMBER]),
-  async (req: Request, res: Response) => {
-    const parseResult = updateProjectSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      return res.status(400).json({
-        error: 'Validation error',
-        details: parseResult.error.flatten().fieldErrors,
-      });
-    }
-
-    const { workspaceId, projectId } = req.params;
-
-    try {
-      const existing = await prisma.project.findFirst({
-        where: {
-          id: projectId!,
-          workspaceId: workspaceId!,
-        },
-      });
-
-      if (!existing) {
-        return res.status(404).json({ error: 'Project not found in this workspace' });
-      }
-
-      const project = await prisma.project.update({
-        where: { id: existing.id },
-        data: parseResult.data,
-        include: PROJECT_INCLUDE,
-      });
-
-      return res.json({ project });
-    } catch (error) {
-      console.error('Error updating project:', error);
-      return res.status(500).json({ error: 'Internal server error updating project' });
-    }
-  }
-);
-
-// DELETE /workspaces/:workspaceId/projects/:projectId
-router.delete(
-  '/:projectId',
-  requireWorkspaceRole([Role.ADMIN, Role.MEMBER]),
-  async (req: Request, res: Response) => {
-    const { workspaceId, projectId } = req.params;
-
-    try {
-      const existing = await prisma.project.findFirst({
-        where: {
-          id: projectId!,
-          workspaceId: workspaceId!,
-        },
-      });
-
-      if (!existing) {
-        return res.status(404).json({ error: 'Project not found in this workspace' });
-      }
-
-      await prisma.project.delete({
-        where: { id: existing.id },
-      });
-
-      return res.json({ message: 'Project deleted successfully' });
-    } catch (error) {
-      console.error('Error deleting project:', error);
-      return res.status(500).json({ error: 'Internal server error deleting project' });
-    }
-  }
-);
+router.post('/:projectId/feedback/:feedbackId/decline', requireWorkspaceRole(EDITOR_ROLES), async (req, res) => {
+  const project = await loadProject(req);
+  const { count } = await prisma.feedbackItem.updateMany({
+    where: { id: param(req, 'feedbackId'), projectId: project.id, status: FeedbackStatus.NEW },
+    data: { status: FeedbackStatus.DECLINED },
+  });
+  if (count === 0) throw conflict('This feedback was already triaged');
+  res.json({ message: 'Feedback declined' });
+});
 
 export default router;

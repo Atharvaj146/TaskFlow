@@ -1,18 +1,22 @@
 {
-  "name": "project-task-management",
+  "name": "taskflow",
   "version": "1.0.0",
   "private": true,
   "scripts": {
     "dev:api": "pnpm --filter api dev",
     "dev:web": "pnpm --filter web dev",
+    "build": "pnpm -r build",
     "build:api": "pnpm --filter api build",
     "build:web": "pnpm --filter web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter api test",
     "db:migrate": "pnpm --filter api db:migrate",
-    "db:generate": "pnpm --filter api db:generate",
+    "db:deploy": "pnpm --filter api db:deploy",
+    "db:seed": "pnpm --filter api db:seed",
     "db:studio": "pnpm --filter api db:studio"
   },
   "engines": {
-    "node": ">=20.0.0",
-    "pnpm": ">=9.0.0"
-  }
+    "node": ">=20.0.0"
+  },
+  "packageManager": "pnpm@12.18.0"
 }

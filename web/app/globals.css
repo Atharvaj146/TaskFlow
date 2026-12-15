@@ -4,14 +4,103 @@
 
 @layer base {
   :root {
-    --font-inter: 'Inter', sans-serif;
+    --background: 0 0% 100%;
+    --foreground: 240 10% 6%;
+    --subtle: 240 5% 97.5%;
+    --card: 0 0% 100%;
+    --muted: 240 5% 95%;
+    --muted-foreground: 240 4% 44%;
+    --border: 240 6% 90%;
+    --input: 240 6% 88%;
+    --ring: 243 75% 59%;
+    --primary: 240 6% 10%;
+    --primary-foreground: 0 0% 98%;
+    --accent: 243 75% 59%;
+    --accent-foreground: 0 0% 100%;
+    --danger: 0 72% 51%;
+    --danger-foreground: 0 0% 100%;
+    --success: 152 60% 38%;
+    --warning: 35 92% 45%;
+    /* Chart series per workflow state — validated for CVD separation (dataviz validator). */
+    --chart-todo: #257de0;
+    --chart-progress: #f2a600;
+    --chart-review: #6a4ce2;
+    --chart-done: #008a17;
+    --chart-ink: #666666;
+    --chart-grid: #ececef;
+    color-scheme: light;
+  }
+
+  .dark {
+    --background: 240 6% 6%;
+    --foreground: 0 0% 95%;
+    --subtle: 240 6% 8%;
+    --card: 240 5% 9%;
+    --muted: 240 4% 13%;
+    --muted-foreground: 240 5% 62%;
+    --border: 240 4% 16%;
+    --input: 240 4% 20%;
+    --ring: 243 80% 70%;
+    --primary: 0 0% 96%;
+    --primary-foreground: 240 6% 10%;
+    --accent: 243 80% 68%;
+    --accent-foreground: 240 6% 8%;
+    --danger: 0 70% 58%;
+    --danger-foreground: 0 0% 100%;
+    --success: 152 55% 50%;
+    --warning: 38 92% 55%;
+    --chart-todo: #338ced;
+    --chart-progress: #d28e05;
+    --chart-review: #9887ef;
+    --chart-done: #0aac23;
+    --chart-ink: #9c9c9c;
+    --chart-grid: #26262b;
+    color-scheme: dark;
   }
 
   * {
-    @apply border-gray-200;
+    @apply border-border;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   body {
-    @apply bg-white text-gray-900 antialiased;
+    @apply bg-background text-foreground text-base;
+    font-feature-settings: 'ss01', 'cv11';
+  }
+
+  ::selection {
+    @apply bg-accent/20;
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-ring/60 ring-offset-1 ring-offset-background;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer base {
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: hsl(var(--accent));
   }
 }

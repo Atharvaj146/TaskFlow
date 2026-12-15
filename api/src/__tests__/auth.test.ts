@@ -1,7 +1,7 @@
 import request from 'supertest';
 import app from '../app';
 import { prisma } from '../lib/prisma';
-import { REFRESH_COOKIE_NAME } from '../utils/jwt';
+import { REFRESH_COOKIE_NAME } from '../services/token.service';
 
 describe('Auth Endpoints Integration Tests', () => {
   const testEmail = `auth_test_${Date.now()}@example.com`;

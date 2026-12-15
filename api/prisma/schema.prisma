@@ -1,9 +1,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Prisma Schema — Project & Task Management
+// TaskFlow — Prisma schema
 // ─────────────────────────────────────────────────────────────────────────────
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
 }
 
 datasource db {
@@ -13,14 +13,12 @@ datasource db {
 
 // ─── Enums ────────────────────────────────────────────────────────────────────
 
-/// Role of a member within a Workspace
 enum Role {
   ADMIN
   MEMBER
   VIEWER
 }
 
-/// Lifecycle status of a Task
 enum TaskStatus {
   TODO
   IN_PROGRESS
@@ -28,7 +26,6 @@ enum TaskStatus {
   DONE
 }
 
-/// Urgency priority of a Task
 enum Priority {
   LOW
   MEDIUM
@@ -36,49 +33,91 @@ enum Priority {
   URGENT
 }
 
-// ─── User ─────────────────────────────────────────────────────────────────────
+enum NotificationType {
+  MENTION
+  ASSIGNED
+  COMMENT
+  FEEDBACK
+}
+
+enum FeedbackStatus {
+  NEW
+  ACCEPTED
+  DECLINED
+}
+
+// ─── Identity ─────────────────────────────────────────────────────────────────
 
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String
-  password  String
-  avatarUrl String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(cuid())
+  email       String   @unique
+  name        String
+  /// Null for accounts that only sign in with GitHub
+  password    String?
+  avatarUrl   String?
+  githubId    String?  @unique
+  githubLogin String?
+  /// Throwaway accounts created by "Try the demo"; purged after 24h
+  isDemo      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  // Relations
   ownedWorkspaces      Workspace[]       @relation("WorkspaceOwner")
   workspaceMemberships WorkspaceMember[]
   ownedProjects        Project[]         @relation("ProjectOwner")
   createdTasks         Task[]            @relation("TaskCreator")
   assignedTasks        Task[]            @relation("TaskAssignee")
   activityLogs         ActivityLog[]
+  refreshTokens        RefreshToken[]
+  comments             Comment[]
+  notifications        Notification[]    @relation("NotificationRecipient")
+  invitesCreated       Invite[]
 
+  @@index([isDemo, createdAt])
   @@map("users")
 }
 
-// ─── Workspace ────────────────────────────────────────────────────────────────
+/// Server-side record of every refresh token issued. Tokens rotate on each use;
+/// presenting an already-rotated token revokes the whole family (reuse detection).
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  /// SHA-256 of the opaque token; the raw token only ever lives in the cookie
+  tokenHash  String    @unique
+  familyId   String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+// ─── Workspaces ───────────────────────────────────────────────────────────────
 
 model Workspace {
   id        String   @id @default(cuid())
   name      String
-  /// URL-safe unique identifier (e.g. "my-team")
   slug      String   @unique
   ownerId   String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Relations
-  owner        User              @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  members      WorkspaceMember[]
-  projects     Project[]
-  activityLogs ActivityLog[]
+  owner         User              @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members       WorkspaceMember[]
+  projects      Project[]
+  activityLogs  ActivityLog[]
+  labels        Label[]
+  invites       Invite[]
+  notifications Notification[]
 
   @@map("workspaces")
 }
-
-// ─── WorkspaceMember ──────────────────────────────────────────────────────────
 
 model WorkspaceMember {
   id          String   @id @default(cuid())
@@ -87,92 +126,278 @@ model WorkspaceMember {
   role        Role     @default(MEMBER)
   joinedAt    DateTime @default(now())
 
-  // Relations
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  /// Each user can only appear once per workspace
   @@unique([workspaceId, userId])
+  @@index([userId])
   @@map("workspace_members")
 }
 
-// ─── Project ──────────────────────────────────────────────────────────────────
+/// Shareable invite link. Only the SHA-256 of the token is stored.
+model Invite {
+  id          String    @id @default(cuid())
+  workspaceId String
+  tokenHash   String    @unique
+  role        Role      @default(MEMBER)
+  createdById String
+  expiresAt   DateTime
+  maxUses     Int?
+  uses        Int       @default(0)
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("invites")
+}
+
+model Label {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  /// Palette token, e.g. "blue"
+  color       String
+  createdAt   DateTime @default(now())
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  tasks     TaskLabel[]
+
+  @@unique([workspaceId, name])
+  @@map("labels")
+}
+
+// ─── Projects & tasks ─────────────────────────────────────────────────────────
 
 model Project {
-  id          String   @id @default(cuid())
-  name        String
-  description String?
-  workspaceId String
-  ownerId     String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id             String   @id @default(cuid())
+  name           String
+  description    String?
+  /// Short uppercase prefix for task keys, e.g. "WEB" → WEB-42
+  key            String
+  /// Monotonic counter used to number tasks inside the project
+  taskCounter    Int      @default(0)
+  workspaceId    String
+  ownerId        String
+  isPublic       Boolean  @default(false)
+  publicSlug     String?  @unique
+  acceptFeedback Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
-  // Relations
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  /// Restrict deletion of a user who owns a project — reassign first
-  owner     User      @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  owner     User               @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: NoAction)
   tasks     Task[]
+  github    GithubIntegration?
+  feedback  FeedbackItem[]
 
+  @@unique([workspaceId, key])
   @@index([workspaceId])
   @@map("projects")
 }
 
-// ─── Task ─────────────────────────────────────────────────────────────────────
-
 model Task {
   id          String     @id @default(cuid())
+  /// Per-project sequence number (WEB-42 → 42)
+  number      Int
   title       String
   description String?
   status      TaskStatus @default(TODO)
   priority    Priority   @default(MEDIUM)
+  /// Order inside a column. Sparse floats so a move only rewrites one row.
+  position    Float      @default(0)
+  /// Optimistic-concurrency version, bumped on every write
+  version     Int        @default(1)
+  /// Shown on the project's public roadmap when the roadmap is published
+  isPublic    Boolean    @default(false)
   workspaceId String
   projectId   String
-  /// Optional — task may be unassigned
   assigneeId  String?
   creatorId   String
   dueDate     DateTime?
+  completedAt DateTime?
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
 
-  // Relations
-  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  /// Null-out assigneeId if the user is deleted rather than cascade-deleting tasks
-  assignee     User?         @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  /// Restrict deletion of a user who created a task — reassign first
-  creator      User          @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  project      Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignee     User?          @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  creator      User           @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: NoAction)
   activityLogs ActivityLog[]
+  labels       TaskLabel[]
+  comments     Comment[]
+  githubLinks  GithubLink[]
+  votes        RoadmapVote[]
+  feedback     FeedbackItem[]
 
-  /// Fast filtered queries: "all tasks in workspace X with status Y"
+  @@unique([projectId, number])
   @@index([workspaceId, status])
-  @@index([projectId])
+  @@index([projectId, status, position])
+  @@index([assigneeId])
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "tasks_title_trgm_idx")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "tasks_description_trgm_idx")
   @@map("tasks")
 }
 
-// ─── ActivityLog ─────────────────────────────────────────────────────────────
+model TaskLabel {
+  taskId  String
+  labelId String
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, labelId])
+  @@index([labelId])
+  @@map("task_labels")
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  taskId    String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+  @@map("comments")
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  userId      String
+  workspaceId String
+  type        NotificationType
+  actorId     String?
+  taskId      String?
+  data        Json?
+  readAt      DateTime?
+  createdAt   DateTime         @default(now())
+
+  user      User      @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+// ─── Event log (the spine of time travel & analytics) ─────────────────────────
 
 model ActivityLog {
   id          String   @id @default(cuid())
-  /// Human-readable action verb, e.g. "task.created", "task.status_changed"
+  /// e.g. "task.created", "task.status_changed", "member.role_changed"
   action      String
-  /// Type of entity affected, e.g. "Task", "Project", "WorkspaceMember"
   entityType  String
-  /// ID of the affected entity
   entityId    String
   workspaceId String
-  userId      String
-  /// Optional direct FK to Task for task-scoped log queries
+  /// Set for every task/project event so a project's history can be replayed
+  projectId   String?
+  /// Null when the actor is the system (e.g. a GitHub webhook)
+  userId      String?
   taskId      String?
-  /// Arbitrary JSON snapshot (e.g. { from: "TODO", to: "IN_PROGRESS" })
   metadata    Json?
   createdAt   DateTime @default(now())
 
-  // Relations
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  /// Null-out taskId if the task is deleted; don't cascade-delete the log
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   task      Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
 
-  @@index([workspaceId])
+  @@index([workspaceId, createdAt])
+  @@index([projectId, createdAt])
   @@index([entityId])
   @@map("activity_logs")
+}
+
+// ─── GitHub integration ───────────────────────────────────────────────────────
+
+model GithubIntegration {
+  id              String    @id @default(cuid())
+  projectId       String    @unique
+  repoFullName    String
+  /// Webhook secret, AES-256-GCM encrypted with ENCRYPTION_KEY
+  secretEncrypted String
+  createdById     String
+  lastDeliveryAt  DateTime?
+  createdAt       DateTime  @default(now())
+
+  project    Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  deliveries WebhookDelivery[]
+
+  @@map("github_integrations")
+}
+
+/// One row per GitHub delivery id: makes webhook processing idempotent.
+model WebhookDelivery {
+  id            String   @id @default(cuid())
+  deliveryId    String   @unique
+  integrationId String
+  event         String
+  action        String?
+  /// processed | ignored | failed
+  status        String
+  detail        String?
+  receivedAt    DateTime @default(now())
+
+  integration GithubIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@index([integrationId, receivedAt])
+  @@map("webhook_deliveries")
+}
+
+model GithubLink {
+  id           String   @id @default(cuid())
+  taskId       String
+  repoFullName String
+  number       Int
+  title        String
+  url          String
+  /// open | draft | merged | closed
+  state        String
+  author       String?
+  updatedAt    DateTime @updatedAt
+  createdAt    DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, repoFullName, number])
+  @@map("github_links")
+}
+
+// ─── Public roadmap ───────────────────────────────────────────────────────────
+
+model FeedbackItem {
+  id         String         @id @default(cuid())
+  projectId  String
+  title      String
+  body       String?
+  authorName String?
+  status     FeedbackStatus @default(NEW)
+  /// Task created when the team accepts the feedback
+  taskId     String?
+  /// SHA-256(ip + salt) — used for rate limiting/abuse review, never the raw IP
+  sourceHash String
+  createdAt  DateTime       @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task    Task?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, status, createdAt])
+  @@map("feedback_items")
+}
+
+model RoadmapVote {
+  id        String   @id @default(cuid())
+  taskId    String
+  /// SHA-256(anonymous visitor id + salt)
+  voterHash String
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, voterHash])
+  @@map("roadmap_votes")
 }

@@ -1,0 +1,51 @@
+# Render Blueprint: the TaskFlow API (Express + Socket.IO) and its Redis.
+# PostgreSQL is hosted on Neon (Render's free Postgres expires after 30 days).
+# Deploy: Render dashboard → New → Blueprint → pick this repository.
+services:
+  - type: web
+    name: taskflow-api
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    buildCommand: corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm --filter api build
+    startCommand: pnpm --filter api start:prod
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false # Neon connection string (pooled), with ?sslmode=require
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: taskflow-redis
+          property: connectionString
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: WEB_URL
+        sync: false # e.g. https://taskflow.vercel.app
+      - key: ALLOWED_ORIGINS
+        sync: false # same as WEB_URL; comma-separate extra origins
+      - key: PUBLIC_API_URL
+        sync: false # e.g. https://taskflow-api.onrender.com (used in webhook URLs)
+      - key: TRUST_PROXY
+        value: "2"
+      - key: ENABLE_DEMO
+        value: "true"
+      - key: GITHUB_CLIENT_ID
+        sync: false # optional: enables "Continue with GitHub"
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+
+  - type: keyvalue
+    name: taskflow-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: noeviction
+    ipAllowList: [] # only reachable from services in this Render account
