@@ -350,8 +350,20 @@ router.get('/:workspaceId/activity', requireWorkspaceRole(ALL_ROLES), async (req
     ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
   });
   const hasMore = rows.length > limit;
-  const activity = hasMore ? rows.slice(0, limit) : rows;
-  res.json({ activity, pagination: { hasMore, nextCursor: hasMore ? (activity.at(-1)?.id ?? null) : null } });
+  const page = hasMore ? rows.slice(0, limit) : rows;
+
+  // Attach human task keys (APP-12) so the feed can say which task changed.
+  const taskIds = [...new Set(page.filter((a) => a.entityType === 'Task').map((a) => a.entityId))];
+  const tasks = taskIds.length
+    ? await prisma.task.findMany({ where: { id: { in: taskIds } }, select: { id: true, number: true, project: { select: { key: true } } } })
+    : [];
+  const keyById = new Map(tasks.map((t) => [t.id, `${t.project.key}-${t.number}`]));
+  const activity = page.map((a) => {
+    const meta = (a.metadata ?? {}) as Record<string, unknown>;
+    const fallback = typeof meta['key'] === 'string' ? meta['key'] : null;
+    return { ...a, taskKey: a.entityType === 'Task' ? (keyById.get(a.entityId) ?? fallback) : null };
+  });
+  res.json({ activity, pagination: { hasMore, nextCursor: hasMore ? (page.at(-1)?.id ?? null) : null } });
 });
 
 export default router;
