@@ -57,7 +57,8 @@ export const authLimiter = createLimiter('auth', {
 export const refreshLimiter = createLimiter('refresh', { windowMs: minutes(1), limit: 30 });
 export const demoLimiter = createLimiter('demo', {
   windowMs: minutes(60),
-  limit: 5,
+  // Per IP: campus and office networks share one address.
+  limit: 20,
   message: 'Demo limit reached for now. Try again later or create an account.',
 });
 export const apiLimiter = createLimiter('api', { windowMs: minutes(1), limit: 300 });
