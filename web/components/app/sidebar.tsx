@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { useTheme } from 'next-themes';
 import {
+  ArrowRight,
   ChevronsUpDown,
   FlaskConical,
   Globe,
@@ -143,6 +144,9 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <FlaskConical className="h-3.5 w-3.5" /> Demo sandbox
           </div>
           Everything here is yours to break. It disappears after 24 hours.
+          <Link href="/register" className="mt-2 flex items-center gap-1 font-medium text-foreground hover:underline">
+            Create your free account <ArrowRight className="h-3 w-3" />
+          </Link>
         </div>
       )}
 

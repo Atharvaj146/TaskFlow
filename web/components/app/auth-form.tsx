@@ -27,7 +27,7 @@ function safeNext(value: string | null) {
 const WAKING = 'Waking up the free-tier server — the first request can take up to a minute.';
 
 export function DemoButton({ className, size = 'lg' }: { className?: string; size?: 'md' | 'lg' }) {
-  const { startDemo } = useAuth();
+  const { startDemo, user } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -43,6 +43,11 @@ export function DemoButton({ className, size = 'lg' }: { className?: string; siz
           setBusy(true);
           setError('');
           try {
+            // Already in a sandbox: reopen it instead of creating another one.
+            if (user?.isDemo) {
+              router.push('/dashboard');
+              return;
+            }
             const { workspaceId } = await startDemo();
             router.push(`/w/${workspaceId}`);
           } catch (err) {
@@ -63,17 +68,20 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const router = useRouter();
   const params = useSearchParams();
   const next = safeNext(params.get('next'));
-  const { login, register, user } = useAuth();
+  const { login, register, logout, user } = useAuth();
+  const [leavingDemo, setLeavingDemo] = useState(false);
+  const inDemo = Boolean(user?.isDemo) || leavingDemo;
   const { data: providers } = useProviders();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<ApiError | null>(params.get('error') ? new ApiError(params.get('error')!, 400) : null);
   const [busy, setBusy] = useState(false);
-  const slow = useSlow(busy);
+  const [done, setDone] = useState(false);
+  const slow = useSlow(busy && !done);
 
   useEffect(() => {
-    if (user) router.replace(next);
+    if (user && !user.isDemo) router.replace(next);
   }, [user, router, next]);
 
   const submit = async (e: React.FormEvent) => {
@@ -81,11 +89,18 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
     setBusy(true);
     setError(null);
     try {
+      // Leaving the sandbox: end the demo session first so it can't linger.
+      if (inDemo) {
+        setLeavingDemo(true);
+        await logout().catch(() => undefined);
+      }
       if (mode === 'login') await login(email, password);
       else await register(name, email, password);
+      setDone(true);
       router.replace(next);
     } catch (err) {
       setError(err instanceof ApiError ? err : new ApiError(errorMessage(err), 0));
+      setLeavingDemo(false);
       setBusy(false);
     }
   };
@@ -103,13 +118,22 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
           {isLogin ? 'Sign in to pick up where your team left off.' : 'Free, open source, and no credit card.'}
         </p>
 
+        {inDemo && (
+          <div className="mt-5 rounded-md border border-dashed bg-card p-3 text-sm text-muted-foreground">
+            You&apos;re exploring the demo. {isLogin ? 'Signing in' : 'Creating an account'} ends the sandbox session.{' '}
+            <Link href="/dashboard" className="font-medium text-foreground underline-offset-4 hover:underline">
+              Back to the demo
+            </Link>
+          </div>
+        )}
+
         <div className="mt-6 space-y-2">
           {providers?.github && (
             <Button size="lg" variant="primary" className="w-full justify-center" onClick={() => (window.location.href = `/api/auth/github?next=${encodeURIComponent(next)}`)}>
               <Github className="h-4 w-4" /> Continue with GitHub
             </Button>
           )}
-          {providers?.demo !== false && <DemoButton />}
+          {providers?.demo !== false && !inDemo && <DemoButton />}
         </div>
 
         <div className="my-6 flex items-center gap-3 text-2xs uppercase tracking-wide text-muted-foreground">
@@ -144,7 +168,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
           </Field>
           {error && !error.details && <p className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{error.message}</p>}
           <Button type="submit" size="lg" variant={providers?.github ? 'secondary' : 'primary'} className="w-full justify-center" loading={busy}>
-            {isLogin ? 'Sign in' : 'Create account'}
+            {done ? 'Opening your workspace…' : isLogin ? 'Sign in' : 'Create account'}
           </Button>
           {slow && <p className="text-center text-xs text-muted-foreground">{WAKING}</p>}
         </form>
