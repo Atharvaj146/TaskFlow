@@ -1,25 +1,25 @@
 import { Request, Response, NextFunction } from 'express';
-import { verifyAccessToken } from '../utils/jwt';
+import { verifyAccessToken } from '../services/token.service';
+import { unauthorized } from '../lib/errors';
 
-export async function authenticate(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authentication required' });
-  }
+function readBearer(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  return token.length > 0 ? token : null;
+}
 
-  const token = authHeader.split(' ')[1];
+/** Requires a valid access token; populates `req.user`. */
+export function authenticate(req: Request, _res: Response, next: NextFunction) {
+  const token = readBearer(req);
   if (!token) {
-    return res.status(401).json({ error: 'Authentication token missing' });
+    return next(unauthorized(req.headers.authorization ? 'Authentication token missing' : 'Authentication required'));
   }
-
   try {
     const payload = verifyAccessToken(token);
-    req.user = {
-      id: payload.userId,
-      email: payload.email,
-    };
+    req.user = { id: payload.userId, email: payload.email, sessionId: payload.sid };
     return next();
-  } catch (_err) {
-    return res.status(401).json({ error: 'Invalid or expired token' });
+  } catch {
+    return next(unauthorized('Invalid or expired token'));
   }
 }

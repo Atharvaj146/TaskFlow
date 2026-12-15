@@ -1,45 +1,38 @@
 import { Request, Response, NextFunction } from 'express';
-import { Role } from '@prisma/client';
+import { Role, WorkspaceMember } from '@prisma/client';
 import { prisma } from '../lib/prisma';
+import { AppError, unauthorized } from '../lib/errors';
+import { param } from '../lib/params';
 
+export const ALL_ROLES: Role[] = [Role.ADMIN, Role.MEMBER, Role.VIEWER];
+export const EDITOR_ROLES: Role[] = [Role.ADMIN, Role.MEMBER];
+export const ADMIN_ONLY: Role[] = [Role.ADMIN];
+
+/**
+ * Workspace isolation + RBAC in one place:
+ *  1. the caller must be a member of `:workspaceId` (else 403), and
+ *  2. their role must be in `allowedRoles` (else 403).
+ * The membership is attached to `req.workspaceMember` for later checks.
+ */
 export function requireWorkspaceRole(allowedRoles: Role[]) {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    const { workspaceId } = req.params;
+  return async (req: Request, _res: Response, next: NextFunction) => {
+    const workspaceId = param(req, 'workspaceId');
     const userId = req.user?.id;
+    if (!userId) return next(unauthorized());
+    if (!workspaceId) return next(new AppError(400, 'Workspace ID required'));
 
-    if (!userId) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
+    const member = await prisma.workspaceMember.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId } },
+    });
 
-    if (!workspaceId) {
-      return res.status(400).json({ error: 'Workspace ID required' });
-    }
+    if (!member) return next(new AppError(403, 'Access denied: not a member of this workspace'));
+    if (!allowedRoles.includes(member.role)) return next(new AppError(403, 'Access denied: insufficient permissions'));
 
-    try {
-      const member = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: {
-            workspaceId,
-            userId,
-          },
-        },
-      });
-
-      // 1. Isolation check: Not a member of this workspace
-      if (!member) {
-        return res.status(403).json({ error: 'Access denied: not a member of this workspace' });
-      }
-
-      // 2. Role check: Role not permitted for this action
-      if (!allowedRoles.includes(member.role)) {
-        return res.status(403).json({ error: 'Access denied: insufficient permissions' });
-      }
-
-      req.workspaceMember = member;
-      return next();
-    } catch (error) {
-      console.error('Error verifying workspace role:', error);
-      return res.status(500).json({ error: 'Internal server error verifying workspace access' });
-    }
+    req.workspaceMember = member;
+    return next();
   };
+}
+
+export function isAdmin(member: WorkspaceMember | undefined): boolean {
+  return member?.role === Role.ADMIN;
 }
