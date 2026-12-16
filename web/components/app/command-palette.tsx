@@ -64,7 +64,7 @@ export function CommandPalette() {
           className="fixed left-1/2 top-[14vh] z-50 w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-lg border bg-card shadow-pop data-[state=open]:animate-scale-in"
         >
           <D.Title className="sr-only">Command menu</D.Title>
-          <Command loop shouldFilter={!tasks?.length}>
+          <Command loop filter={paletteFilter}>
             <Command.Input
               value={search}
               onValueChange={setSearch}
@@ -77,7 +77,7 @@ export function CommandPalette() {
               {tasks && tasks.length > 0 && (
                 <Command.Group heading="Tasks" className={group}>
                   {tasks.map((t) => (
-                    <Command.Item key={t.id} value={`${t.key} ${t.title}`} className={item} onSelect={() => go(`/w/${workspaceId}/p/${t.projectId}?task=${t.id}`)}>
+                    <Command.Item key={t.id} value={`task ${t.id} ${t.key} ${t.title}`} className={item} onSelect={() => go(`/w/${workspaceId}/p/${t.projectId}?task=${t.id}`)}>
                       <StatusIcon status={t.status} />
                       <span className="w-14 shrink-0 font-mono text-xs text-muted-foreground">{t.key}</span>
                       <span className="truncate">{t.title}</span>
@@ -147,3 +147,14 @@ export function CommandPalette() {
 }
 
 export const openCommandPalette = () => window.dispatchEvent(new CustomEvent('tf:command'));
+
+/**
+ * Tasks are already searched on the server, so they always stay; everything
+ * else (actions, projects, themes) must contain every word typed.
+ */
+function paletteFilter(value: string, search: string) {
+  if (value.startsWith('task ')) return 1;
+  const haystack = value.toLowerCase();
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  return words.every((w) => haystack.includes(w)) ? 1 : 0;
+}

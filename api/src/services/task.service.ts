@@ -27,7 +27,11 @@ type Tx = Prisma.TransactionClient;
 const GAP = 1024;
 const MIN_GAP = 1e-6;
 
+/** Transactions that renumbered a column; their callers tell clients to refetch the board. */
+const rebalancedIn = new WeakSet<Tx>();
+
 async function rebalanceColumn(tx: Tx, projectId: string, status: TaskStatus) {
+  rebalancedIn.add(tx);
   const rows = await tx.task.findMany({
     where: { projectId, status },
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
@@ -392,10 +396,12 @@ export async function moveTask(params: {
       });
     }
 
-    return { task: await loadSerialized(tx, taskId), fromStatus: existing.status };
+    return { task: await loadSerialized(tx, taskId), fromStatus: existing.status, rebalanced: rebalancedIn.has(tx) };
   });
 
   if (!result) throw notFound('Task not found');
+  // Every card in the column got a new position: cached boards are now out of order.
+  if (result.rebalanced) emitToWorkspace(workspaceId, 'board:changed', { workspaceId, projectId });
 
   emitToWorkspace(workspaceId, 'task:moved', {
     task: result.task,
@@ -407,6 +413,41 @@ export async function moveTask(params: {
   });
 
   return result.task;
+}
+
+/**
+ * Unassign every task of `assigneeId` (in one workspace, or everywhere), bumping
+ * versions and logging the change so history replay and open boards stay true.
+ * Returns the affected (workspaceId, projectId) pairs so callers can broadcast.
+ */
+export async function unassignTasks(
+  tx: Tx,
+  params: { assigneeId: string; actorId: string; workspaceId?: string }
+): Promise<Array<{ workspaceId: string; projectId: string }>> {
+  const tasks = await tx.task.findMany({
+    where: { assigneeId: params.assigneeId, ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}) },
+    select: { id: true, workspaceId: true, projectId: true },
+  });
+  if (tasks.length === 0) return [];
+  await tx.task.updateMany({
+    where: { id: { in: tasks.map((t) => t.id) } },
+    data: { assigneeId: null, version: { increment: 1 } },
+  });
+  await tx.activityLog.createMany({
+    data: tasks.map((t) => ({
+      action: 'task.updated',
+      entityType: 'Task',
+      entityId: t.id,
+      workspaceId: t.workspaceId,
+      projectId: t.projectId,
+      userId: params.actorId,
+      taskId: t.id,
+      metadata: { changes: { assigneeId: { from: params.assigneeId, to: null } } },
+    })),
+  });
+  const seen = new Map<string, { workspaceId: string; projectId: string }>();
+  for (const t of tasks) seen.set(t.projectId, { workspaceId: t.workspaceId, projectId: t.projectId });
+  return [...seen.values()];
 }
 
 export async function deleteTask(params: {

@@ -69,6 +69,10 @@ export interface ServerToClientEvents {
   'notification:new': (payload: { notification: unknown }) => void;
   'workspace:access_revoked': (payload: { workspaceId: string }) => void;
   'workspace:updated': (payload: { workspace: unknown }) => void;
+  /** Members, roles or labels changed: clients refetch the workspace (and boards, which embed labels/assignees). */
+  'workspace:changed': (payload: { workspaceId: string; scope: 'members' | 'labels' }) => void;
+  /** Many tasks in a project changed at once (e.g. a column was renumbered): refetch the board. */
+  'board:changed': (payload: { workspaceId: string; projectId: string }) => void;
   'session:expired': () => void;
 }
 
@@ -152,8 +156,13 @@ export async function initSocketServer(httpServer: HttpServer): Promise<AppSocke
     const token = extractToken(socket);
     if (!token) return next(new Error('Unauthorized: authentication token missing'));
 
+    let payload: ReturnType<typeof verifyAccessToken>;
     try {
-      const payload = verifyAccessToken(token);
+      payload = verifyAccessToken(token);
+    } catch {
+      return next(new Error('Unauthorized: invalid or expired token'));
+    }
+    try {
       const memberships = await prisma.workspaceMember.findMany({
         where: { userId: payload.userId },
         select: { workspaceId: true },
@@ -178,8 +187,11 @@ export async function initSocketServer(httpServer: HttpServer): Promise<AppSocke
       }
 
       return next();
-    } catch {
-      return next(new Error('Unauthorized: invalid or expired token'));
+    } catch (err) {
+      // Not an auth problem (e.g. the database is briefly unavailable): don't make
+      // the client throw away a perfectly good token.
+      logger.error({ err }, 'socket handshake failed');
+      return next(new Error('Temporarily unavailable'));
     }
   });
 

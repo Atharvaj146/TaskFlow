@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { sha256 } from '../lib/crypto';
-import { AppError, conflict, notFound } from '../lib/errors';
+import { AppError, conflict, forbidden, notFound } from '../lib/errors';
 import { authenticate } from '../middleware/auth.middleware';
 import { logActivity } from '../services/activity.service';
-import { joinUserToWorkspaceRoom } from '../socket/io';
+import { emitToWorkspace, joinUserToWorkspaceRoom } from '../socket/io';
 import { param } from '../lib/params';
 
 const router: Router = Router();
@@ -49,15 +49,21 @@ router.get('/:token', async (req, res) => {
 router.post('/:token/accept', authenticate, async (req, res) => {
   const invite = await findInvite(param(req, 'token'));
   if (!invite) throw notFound('Invite not found');
-  const problem = inviteProblem(invite);
-  if (problem) throw new AppError(410, problem);
 
   const userId = req.user!.id;
   const workspaceId = invite.workspaceId;
+  // Existing members go straight in, even if the link has since expired.
   const already = await prisma.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId, userId } } });
   if (already) {
     return res.json({ workspaceId, alreadyMember: true });
   }
+
+  const problem = inviteProblem(invite);
+  if (problem) throw new AppError(410, problem);
+
+  // Throwaway demo accounts are purged after a day; they must not join real teams.
+  const me = await prisma.user.findUnique({ where: { id: userId }, select: { isDemo: true } });
+  if (!me || me.isDemo) throw forbidden('Create a free account to join this workspace');
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -94,6 +100,7 @@ router.post('/:token/accept', authenticate, async (req, res) => {
   }
 
   joinUserToWorkspaceRoom(userId, workspaceId);
+  emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'members' });
   return res.status(201).json({ workspaceId, alreadyMember: false });
 });
 

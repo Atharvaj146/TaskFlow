@@ -21,8 +21,9 @@ export class ApiError extends Error {
 }
 
 let accessToken: string | null = null;
-let inflightRefresh: Promise<string | null> | null = null;
+let inflightRefresh: Promise<RefreshOutcome> | null = null;
 const listeners = new Set<(token: string | null) => void>();
+const sessionEndedListeners = new Set<() => void>();
 
 export function setAccessToken(token: string | null) {
   accessToken = token;
@@ -38,22 +39,54 @@ export function subscribeAccessToken(listener: (token: string | null) => void) {
   return () => void listeners.delete(listener);
 }
 
+/** Fires when the server says the session is over (signed out elsewhere, revoked, expired). */
+export function onSessionEnded(listener: () => void) {
+  sessionEndedListeners.add(listener);
+  return () => void sessionEndedListeners.delete(listener);
+}
+
+/**
+ * `signed_out`: the server has no session for this browser.
+ * `unavailable`: the API couldn't answer (cold start, network, rate limit); the
+ * session may well still be valid, so nothing is thrown away.
+ */
+export type RefreshOutcome = { token: string | null; status: 'ok' | 'signed_out' | 'unavailable' };
+
 /** One refresh at a time, shared by every caller (tabs race safely server-side). */
-export function refreshAccessToken(): Promise<string | null> {
-  inflightRefresh ??= (async () => {
+export function refreshSession(): Promise<RefreshOutcome> {
+  inflightRefresh ??= (async (): Promise<RefreshOutcome> => {
+    // If someone signs in while this refresh is in flight, its (older) answer must not win.
+    const tokenAtStart = accessToken;
+    const superseded = () => accessToken !== tokenAtStart;
     try {
       const res = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' });
-      const data = res.ok ? ((await res.json()) as { accessToken?: string }) : null;
-      setAccessToken(data?.accessToken ?? null);
-      return data?.accessToken ?? null;
+      if (res.ok && res.status !== 204) {
+        const data = (await res.json()) as { accessToken?: string };
+        if (superseded()) return { token: accessToken, status: 'ok' };
+        if (data.accessToken) {
+          setAccessToken(data.accessToken);
+          return { token: data.accessToken, status: 'ok' };
+        }
+      }
+      if (superseded()) return { token: accessToken, status: accessToken ? 'ok' : 'signed_out' };
+      if (res.status === 204 || res.status === 401) {
+        const hadSession = accessToken !== null;
+        setAccessToken(null);
+        if (hadSession) sessionEndedListeners.forEach((l) => l());
+        return { token: null, status: 'signed_out' };
+      }
+      return { token: null, status: 'unavailable' };
     } catch {
-      setAccessToken(null);
-      return null;
+      return { token: null, status: 'unavailable' };
     } finally {
       inflightRefresh = null;
     }
   })();
   return inflightRefresh;
+}
+
+export async function refreshAccessToken(): Promise<string | null> {
+  return (await refreshSession()).token;
 }
 
 interface Options extends Omit<RequestInit, 'body'> {
@@ -89,5 +122,16 @@ export async function api<T>(path: string, { body, skipAuthRetry, headers, ...in
   return payload as T;
 }
 
-export const errorMessage = (err: unknown, fallback = 'Something went wrong') =>
-  err instanceof ApiError || err instanceof Error ? err.message : fallback;
+/** The most useful message for an error: the first field problem beats a generic "Validation error". */
+export const errorMessage = (err: unknown, fallback = 'Something went wrong') => {
+  if (err instanceof ApiError) {
+    if (err.status === 400 && err.details) {
+      for (const value of Object.values(err.details)) {
+        if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+      }
+    }
+    return err.message;
+  }
+  if (err instanceof TypeError) return "Couldn't reach the server. Check your connection and try again.";
+  return err instanceof Error ? err.message : fallback;
+};

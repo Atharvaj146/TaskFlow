@@ -38,6 +38,12 @@ export async function notify(items: NotificationInput[]): Promise<void> {
     return true;
   });
 
+  const actorIds = [...new Set(unique.map((n) => n.actorId).filter((id): id is string => Boolean(id)))];
+  const actors = actorIds.length
+    ? await prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true, avatarUrl: true } }).catch(() => [])
+    : [];
+  const actorById = new Map(actors.map((a) => [a.id, a]));
+
   for (const item of unique) {
     try {
       const notification = await prisma.notification.create({
@@ -51,7 +57,8 @@ export async function notify(items: NotificationInput[]): Promise<void> {
         },
         select: NOTIFICATION_SELECT,
       });
-      emitToUser(item.userId, 'notification:new', { notification });
+      const actor = notification.actorId ? (actorById.get(notification.actorId) ?? null) : null;
+      emitToUser(item.userId, 'notification:new', { notification: { ...notification, actor } });
     } catch (err) {
       logger.error({ err, userId: item.userId }, 'failed to create notification');
     }

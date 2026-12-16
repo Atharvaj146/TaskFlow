@@ -80,8 +80,30 @@ describe('Workspaces v2: invite links, members, ownership, activity feed', () =>
 
     const res = await request(app).delete(`/workspaces/${workspaceId}/members/${joiner.id}`).set(auth(owner));
     expect(res.status).toBe(200);
-    expect((await prisma.task.findUnique({ where: { id: t.id } }))?.assigneeId).toBeNull();
+    const after = await prisma.task.findUnique({ where: { id: t.id } });
+    expect(after?.assigneeId).toBeNull();
+    // Version bump protects later edits; the log keeps history replay truthful.
+    expect(after?.version).toBe(t.version + 1);
+    const log = await prisma.activityLog.findFirst({ where: { taskId: t.id, action: 'task.updated' }, orderBy: { createdAt: 'desc' } });
+    expect(log?.metadata).toMatchObject({ changes: { assigneeId: { from: joiner.id, to: null } } });
     expect((await request(app).get(`/workspaces/${workspaceId}`).set(auth(joiner))).status).toBe(403);
+  });
+
+  it('existing members can reuse an expired link; demo accounts cannot join', async () => {
+    const created = await request(app).post(`/workspaces/${workspaceId}/invites`).set(auth(owner)).send({ maxUses: 1 });
+    const token = created.body.url.split('/invite/')[1];
+    await prisma.invite.update({ where: { id: created.body.invite.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    const again = await request(app).post(`/invites/${token}/accept`).set(auth(member));
+    expect(again.status).toBe(200);
+    expect(again.body.alreadyMember).toBe(true);
+
+    const fresh = await request(app).post(`/workspaces/${workspaceId}/invites`).set(auth(owner)).send({});
+    const freshToken = fresh.body.url.split('/invite/')[1];
+    const demo = await request(app).post('/auth/demo');
+    const res = await request(app).post(`/invites/${freshToken}/accept`).set('Authorization', `Bearer ${demo.body.accessToken}`);
+    expect(res.status).toBe(403);
+    await prisma.workspace.deleteMany({ where: { id: demo.body.workspaceId } });
+    await prisma.user.deleteMany({ where: { id: demo.body.user.id } });
   });
 
   it('members can leave, the owner cannot', async () => {
@@ -127,5 +149,10 @@ describe('Workspaces v2: invite links, members, ownership, activity feed', () =>
     expect(row?.name).toBe('Deleted user');
     expect(row?.password).toBeNull();
     expect(await prisma.workspace.findUnique({ where: { id: solo } })).toBeNull();
+
+    // The still-unexpired access token can't revive the account.
+    expect((await request(app).get('/auth/me').set(auth(owner))).status).toBe(401);
+    const revive = await request(app).post('/auth/change-password').set(auth(owner)).send({ newPassword: 'Revived-pass-1' });
+    expect(revive.status).toBe(401);
   });
 });

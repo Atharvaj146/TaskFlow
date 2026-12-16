@@ -80,6 +80,12 @@
   :focus-visible {
     @apply outline-none ring-2 ring-ring/60 ring-offset-1 ring-offset-background;
   }
+
+  /* Text fields show focus with the caret or their own border style, never a second box. */
+  input:not([type='checkbox']):not([type='radio']):focus-visible,
+  textarea:focus-visible {
+    @apply ring-0 ring-offset-0;
+  }
 }
 
 @layer utilities {
