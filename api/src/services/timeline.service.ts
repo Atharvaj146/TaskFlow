@@ -111,7 +111,8 @@ export async function loadProjectEvents(projectId: string, max = 20000): Promise
     prisma.activityLog.findMany({
       where: { projectId, action: { in: [...REPLAYED_ACTIONS] } },
       select: { id: true, entityId: true, action: true, createdAt: true, metadata: true, userId: true },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      // Keep the newest events when a project is huge, so "now" is always exact.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: max + 1,
     }),
     prisma.task.findMany({
@@ -121,7 +122,7 @@ export async function loadProjectEvents(projectId: string, max = 20000): Promise
   ]);
 
   const truncated = rows.length > max;
-  const events: ReplayEvent[] = (truncated ? rows.slice(0, max) : rows).map((r) => ({
+  const events: ReplayEvent[] = (truncated ? rows.slice(0, max) : rows).reverse().map((r) => ({
     id: r.id,
     taskId: r.entityId,
     action: r.action,

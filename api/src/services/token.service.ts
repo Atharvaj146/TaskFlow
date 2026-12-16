@@ -8,6 +8,7 @@ import { logger } from '../lib/logger';
 
 export const REFRESH_COOKIE_NAME = 'refreshToken';
 
+
 /**
  * Two tabs sharing one cookie can refresh at the same instant. The loser presents
  * a token that was rotated a moment ago; inside this window we treat that as a
@@ -67,6 +68,10 @@ function expiry(): Date {
 
 /** Start a brand-new login session: new refresh family + cookie + access token. */
 export async function startSession(req: Request, res: Response, user: SessionUser): Promise<string> {
+  // End whatever session this browser had (e.g. the demo). Its sockets are not
+  // kicked here: that would race this response, and the page closes them itself
+  // as soon as the new user is in place.
+  await revokeCookieSession(req);
   const raw = randomToken();
   const record = await prisma.refreshToken.create({
     data: {
@@ -103,8 +108,13 @@ export async function rotateSession(req: Request, res: Response): Promise<{ acce
   if (record.revokedAt) {
     const withinGrace = record.replacedBy && Date.now() - record.revokedAt.getTime() < ROTATION_GRACE_MS;
     if (withinGrace) {
-      // Concurrent refresh from another tab: its response already set the new cookie.
-      return { accessToken: signAccessToken(record.user, record.familyId), userId: record.userId };
+      // Concurrent refresh (another tab, or a reload that aborted the first request).
+      // The winner's Set-Cookie may never have reached the browser, so hand this
+      // caller its own live token in the same family, unless the family was ended.
+      const sibling = await issueSibling(req, res, record);
+      if (sibling) return sibling;
+      clearRefreshCookie(res);
+      throw unauthorized('Session expired. Please sign in again.');
     }
     await prisma.refreshToken.updateMany({
       where: { familyId: record.familyId, revokedAt: null },
@@ -144,11 +154,61 @@ export async function rotateSession(req: Request, res: Response): Promise<{ acce
 
   if (!claimed) {
     // Lost a race with a parallel refresh — same as the grace path above.
-    return { accessToken: signAccessToken(record.user, record.familyId), userId: record.userId };
+    const sibling = await issueSibling(req, res, record);
+    if (sibling) return sibling;
+    clearRefreshCookie(res);
+    throw unauthorized('Session expired. Please sign in again.');
   }
 
   setRefreshCookie(res, nextRaw);
   return { accessToken: signAccessToken(record.user, record.familyId), userId: record.userId };
+}
+
+/**
+ * Issue a fresh refresh token in an existing family and set it as the cookie.
+ * Returns null when the family has no live token left (logged out / revoked).
+ */
+async function issueSibling(
+  req: Request,
+  res: Response,
+  record: { userId: string; familyId: string; user: SessionUser }
+): Promise<{ accessToken: string; userId: string } | null> {
+  const live = await prisma.refreshToken.count({
+    where: { familyId: record.familyId, revokedAt: null, expiresAt: { gt: new Date() } },
+  });
+  if (live === 0) return null;
+  const raw = randomToken();
+  await prisma.refreshToken.create({
+    data: {
+      userId: record.userId,
+      tokenHash: sha256(raw),
+      familyId: record.familyId,
+      expiresAt: expiry(),
+      userAgent: req.headers['user-agent']?.slice(0, 255) ?? null,
+    },
+  });
+  setRefreshCookie(res, raw);
+  return { accessToken: signAccessToken(record.user, record.familyId), userId: record.userId };
+}
+
+/** Whether the request carries a refresh cookie at all (no cookie = simply signed out). */
+export function hasRefreshCookie(req: Request): boolean {
+  const raw: unknown = req.cookies?.[REFRESH_COOKIE_NAME];
+  return typeof raw === 'string' && raw.length > 0;
+}
+
+/**
+ * Revoke whatever session the request's cookie belongs to, without touching the
+ * response. Called before starting a new session so an old (e.g. demo) session
+ * never lingers. Returns the old family id.
+ */
+export async function revokeCookieSession(req: Request): Promise<string | null> {
+  const raw: unknown = req.cookies?.[REFRESH_COOKIE_NAME];
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const record = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(raw) }, select: { familyId: true } });
+  if (!record) return null;
+  await prisma.refreshToken.updateMany({ where: { familyId: record.familyId, revokedAt: null }, data: { revokedAt: new Date() } });
+  return record.familyId;
 }
 
 /** Revoke the session behind the current cookie. Returns its family id, if any. */

@@ -21,6 +21,7 @@ import {
   updateWorkspaceSchema,
 } from '../schemas/workspace.schema';
 import { ACTIVITY_INCLUDE, logActivity } from '../services/activity.service';
+import { unassignTasks } from '../services/task.service';
 import {
   closeWorkspaceRoom,
   emitToWorkspace,
@@ -139,6 +140,7 @@ router.post('/:workspaceId/transfer', requireWorkspaceRole(ADMIN_ONLY), async (r
 
   const updated = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, include: WORKSPACE_DETAIL_INCLUDE });
   emitToWorkspace(workspaceId, 'workspace:updated', { workspace: updated });
+  emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'members' });
   res.json({ workspace: updated });
 });
 
@@ -174,6 +176,7 @@ router.post('/:workspaceId/invite', requireWorkspaceRole(ADMIN_ONLY), async (req
   });
 
   joinUserToWorkspaceRoom(targetUser.id, workspaceId);
+  emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'members' });
   res.status(201).json({ membership });
 });
 
@@ -203,6 +206,7 @@ router.patch('/:workspaceId/members/:userId', requireWorkspaceRole(ADMIN_ONLY), 
     });
     return m;
   });
+  emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'members' });
   res.json({ membership: updated });
 });
 
@@ -224,9 +228,9 @@ router.delete('/:workspaceId/members/:userId', requireWorkspaceRole(ALL_ROLES), 
   });
   if (!member) throw notFound('Member not found');
 
-  await prisma.$transaction(async (tx) => {
-    // Unassign their open tasks in this workspace so nothing is silently orphaned.
-    await tx.task.updateMany({ where: { workspaceId, assigneeId: userId }, data: { assigneeId: null } });
+  const touched = await prisma.$transaction(async (tx) => {
+    // Unassign their tasks in this workspace so nothing is silently orphaned.
+    const projects = await unassignTasks(tx, { assigneeId: userId, actorId: req.user!.id, workspaceId });
     await tx.workspaceMember.delete({ where: { id: member.id } });
     await logActivity(tx, {
       action: isSelf ? 'member.left' : 'member.removed',
@@ -236,9 +240,12 @@ router.delete('/:workspaceId/members/:userId', requireWorkspaceRole(ALL_ROLES), 
       userId: req.user!.id,
       metadata: { memberId: userId, name: member.user.name },
     });
+    return projects;
   });
 
   removeUserFromWorkspaceRoom(userId, workspaceId);
+  emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'members' });
+  for (const p of touched) emitToWorkspace(workspaceId, 'board:changed', p);
   res.json({ message: isSelf ? 'You left the workspace' : 'Member removed' });
 });
 
@@ -311,6 +318,7 @@ router.post('/:workspaceId/labels', requireWorkspaceRole(EDITOR_ROLES), async (r
     data: { ...input, workspaceId },
     select: { id: true, name: true, color: true },
   });
+  emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'labels' });
   res.status(201).json({ label });
 });
 
@@ -323,12 +331,14 @@ router.patch('/:workspaceId/labels/:labelId', requireWorkspaceRole(EDITOR_ROLES)
     data: input,
     select: { id: true, name: true, color: true },
   });
+  emitToWorkspace(wsId(req), 'workspace:changed', { workspaceId: wsId(req), scope: 'labels' });
   res.json({ label });
 });
 
 router.delete('/:workspaceId/labels/:labelId', requireWorkspaceRole(ADMIN_ONLY), async (req, res) => {
   const { count } = await prisma.label.deleteMany({ where: { id: param(req, 'labelId'), workspaceId: wsId(req) } });
   if (count === 0) throw notFound('Label not found');
+  emitToWorkspace(wsId(req), 'workspace:changed', { workspaceId: wsId(req), scope: 'labels' });
   res.json({ message: 'Label deleted' });
 });
 
@@ -353,15 +363,29 @@ router.get('/:workspaceId/activity', requireWorkspaceRole(ALL_ROLES), async (req
   const page = hasMore ? rows.slice(0, limit) : rows;
 
   // Attach human task keys (APP-12) so the feed can say which task changed.
-  const taskIds = [...new Set(page.filter((a) => a.entityType === 'Task').map((a) => a.entityId))];
+  // Comments carry the task in `taskId`; task events in `entityId`.
+  const taskIdOf = (a: (typeof page)[number]) => (a.entityType === 'Task' ? a.entityId : a.taskId);
+  const taskIds = [...new Set(page.map(taskIdOf).filter((id): id is string => Boolean(id)))];
   const tasks = taskIds.length
     ? await prisma.task.findMany({ where: { id: { in: taskIds } }, select: { id: true, number: true, project: { select: { key: true } } } })
     : [];
   const keyById = new Map(tasks.map((t) => [t.id, `${t.project.key}-${t.number}`]));
+  // Deleted tasks: rebuild the key from the project key and the logged task number.
+  const projectIds = [...new Set(page.map((a) => a.projectId).filter((id): id is string => Boolean(id)))];
+  const projectKeys = projectIds.length
+    ? new Map((await prisma.project.findMany({ where: { id: { in: projectIds } }, select: { id: true, key: true } })).map((p) => [p.id, p.key]))
+    : new Map<string, string>();
   const activity = page.map((a) => {
     const meta = (a.metadata ?? {}) as Record<string, unknown>;
-    const fallback = typeof meta['key'] === 'string' ? meta['key'] : null;
-    return { ...a, taskKey: a.entityType === 'Task' ? (keyById.get(a.entityId) ?? fallback) : null };
+    const projectKey = a.projectId ? projectKeys.get(a.projectId) : undefined;
+    const fallback =
+      typeof meta['key'] === 'string'
+        ? meta['key']
+        : projectKey && typeof meta['number'] === 'number'
+          ? `${projectKey}-${meta['number']}`
+          : null;
+    const id = taskIdOf(a);
+    return { ...a, taskKey: id ? (keyById.get(id) ?? fallback) : null };
   });
   res.json({ activity, pagination: { hasMore, nextCursor: hasMore ? (page.at(-1)?.id ?? null) : null } });
 });

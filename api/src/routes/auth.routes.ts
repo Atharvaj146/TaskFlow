@@ -7,7 +7,7 @@ import { logger } from '../lib/logger';
 import { publicUser } from '../lib/serialize';
 import { comparePassword, DUMMY_HASH, hashPassword } from '../utils/password';
 import { authenticate } from '../middleware/auth.middleware';
-import { authLimiter, demoLimiter, refreshLimiter } from '../middleware/rateLimit';
+import { accountLimiter, authLimiter, demoGlobalLimiter, demoLimiter, refreshLimiter } from '../middleware/rateLimit';
 import { parse } from '../middleware/validate';
 import {
   changePasswordSchema,
@@ -19,14 +19,25 @@ import {
 import {
   clearRefreshCookie,
   endSession,
+  hasRefreshCookie,
   revokeAllSessions,
   rotateSession,
   startSession,
 } from '../services/token.service';
 import { createDemoAccount } from '../services/demo.service';
-import { disconnectSession, disconnectUser } from '../socket/io';
+import { unassignTasks } from '../services/task.service';
+import { disconnectSession, disconnectUser, emitToWorkspace } from '../socket/io';
 
 const router: Router = Router();
+
+const DELETED_EMAIL_DOMAIN = '@deleted.taskflow';
+
+/** Access tokens outlive account deletion by up to 15 minutes; never act on a deleted account. */
+async function liveUser(id: string) {
+  const user = await prisma.user.findUnique({ where: { id } });
+  if (!user || user.email.endsWith(DELETED_EMAIL_DOMAIN)) throw unauthorized('This account no longer exists');
+  return user;
+}
 
 router.get('/providers', (_req, res) => {
   res.json({ github: env.githubOAuthEnabled, demo: env.ENABLE_DEMO });
@@ -46,7 +57,7 @@ router.post('/register', authLimiter, async (req, res) => {
   res.status(201).json({ user: publicUser(user), accessToken });
 });
 
-router.post('/login', authLimiter, async (req, res) => {
+router.post('/login', authLimiter, accountLimiter, async (req, res) => {
   const { email, password } = parse(loginSchema, req.body);
   const user = await prisma.user.findUnique({ where: { email } });
 
@@ -58,6 +69,8 @@ router.post('/login', authLimiter, async (req, res) => {
 });
 
 router.post('/refresh', refreshLimiter, async (req, res) => {
+  // No cookie at all is the normal signed-out state, not an error.
+  if (!hasRefreshCookie(req)) return res.status(204).end();
   const { accessToken } = await rotateSession(req, res);
   res.json({ accessToken });
 });
@@ -78,20 +91,20 @@ router.post('/logout-all', authenticate, async (req, res) => {
 // ─── Profile ─────────────────────────────────────────────────────────────────
 
 router.get('/me', authenticate, async (req, res) => {
-  const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-  if (!user) throw notFound('User not found');
+  const user = await liveUser(req.user!.id);
   res.json({ user: publicUser(user) });
 });
 
 router.patch('/me', authenticate, async (req, res) => {
   const input = parse(updateProfileSchema, req.body);
+  await liveUser(req.user!.id);
   const user = await prisma.user.update({ where: { id: req.user!.id }, data: input });
   res.json({ user: publicUser(user) });
 });
 
 router.post('/change-password', authenticate, authLimiter, async (req, res) => {
   const { currentPassword, newPassword } = parse(changePasswordSchema, req.body);
-  const user = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id } });
+  const user = await liveUser(req.user!.id);
 
   // GitHub-only accounts have no password yet and may set one directly.
   if (user.password) {
@@ -128,16 +141,17 @@ router.delete('/me', authenticate, async (req, res) => {
     throw conflict('Transfer ownership or delete these workspaces first', { workspaces: shared.map((w) => w.name) });
   }
 
-  await prisma.$transaction(async (tx) => {
+  const memberOf = await prisma.workspaceMember.findMany({ where: { userId }, select: { workspaceId: true } });
+  const touched = await prisma.$transaction(async (tx) => {
     await tx.workspace.deleteMany({ where: { ownerId: userId } });
     await tx.workspaceMember.deleteMany({ where: { userId } });
     await tx.notification.deleteMany({ where: { userId } });
     await tx.refreshToken.deleteMany({ where: { userId } });
-    await tx.task.updateMany({ where: { assigneeId: userId }, data: { assigneeId: null } });
+    const projects = await unassignTasks(tx, { assigneeId: userId, actorId: userId });
     await tx.user.update({
       where: { id: userId },
       data: {
-        email: `deleted+${userId}@deleted.taskflow`,
+        email: `deleted+${userId}${DELETED_EMAIL_DOMAIN}`,
         name: 'Deleted user',
         password: null,
         avatarUrl: null,
@@ -145,17 +159,20 @@ router.delete('/me', authenticate, async (req, res) => {
         githubLogin: null,
       },
     });
+    return projects;
   });
 
   clearRefreshCookie(res);
   disconnectUser(userId);
+  for (const { workspaceId } of memberOf) emitToWorkspace(workspaceId, 'workspace:changed', { workspaceId, scope: 'members' });
+  for (const p of touched) emitToWorkspace(p.workspaceId, 'board:changed', p);
   res.json({ message: 'Account deleted' });
 });
 
 // ─── Demo ────────────────────────────────────────────────────────────────────
 
 /** One click → a private, fully-seeded sandbox account that self-destructs after 24h. */
-router.post('/demo', demoLimiter, async (req, res) => {
+router.post('/demo', demoLimiter, demoGlobalLimiter, async (req, res) => {
   if (!env.ENABLE_DEMO) throw notFound('Demo is disabled');
   const { user, workspaceId } = await createDemoAccount();
   const accessToken = await startSession(req, res, user);
@@ -214,15 +231,19 @@ async function githubApi<T>(path: string, token: string): Promise<T> {
 }
 
 router.get('/github/callback', async (req: Request, res: Response) => {
-  const fail = (reason: string) => res.redirect(`${env.WEB_URL}/login?error=${encodeURIComponent(reason)}`);
-  if (!env.githubOAuthEnabled) return fail('github_disabled');
-
   let cookie: { state?: string; next?: string } = {};
   try {
     cookie = JSON.parse(req.cookies?.[OAUTH_COOKIE] ?? '{}');
   } catch {
     /* ignore */
   }
+  const fail = (reason: string) => {
+    const params = new URLSearchParams({ error: reason });
+    const next = safeNext(cookie.next);
+    if (next !== '/dashboard') params.set('next', next);
+    return res.redirect(`${env.WEB_URL}/login?${params}`);
+  };
+  if (!env.githubOAuthEnabled) return fail('github_disabled');
   res.clearCookie(OAUTH_COOKIE, { path: '/' });
 
   const code = req.query['code'];
@@ -256,15 +277,20 @@ router.get('/github/callback', async (req: Request, res: Response) => {
     const email = primary.email.toLowerCase();
     const profile = { githubId, githubLogin: ghUser.login, avatarUrl: ghUser.avatar_url };
 
-    // 1) returning GitHub user, 2) existing account with the same verified email, 3) new account
-    const user =
-      (await prisma.user.findUnique({ where: { githubId } }).then((u) =>
-        u ? prisma.user.update({ where: { id: u.id }, data: { githubLogin: ghUser.login, avatarUrl: u.avatarUrl ?? ghUser.avatar_url } }) : null
-      )) ??
-      (await prisma.user.findUnique({ where: { email } }).then((u) =>
-        u ? prisma.user.update({ where: { id: u.id }, data: { ...profile, avatarUrl: u.avatarUrl ?? ghUser.avatar_url } }) : null
-      )) ??
-      (await prisma.user.create({ data: { email, name: ghUser.name || ghUser.login, ...profile } }));
+    // 1) Returning GitHub user. 2) New account. An existing email/password account is
+    // never linked automatically: emails aren't verified at sign-up, so whoever
+    // registered that address first could otherwise take over the GitHub user.
+    const existing = await prisma.user.findUnique({ where: { githubId } });
+    let user;
+    if (existing) {
+      user = await prisma.user.update({
+        where: { id: existing.id },
+        data: { githubLogin: ghUser.login, avatarUrl: existing.avatarUrl ?? ghUser.avatar_url },
+      });
+    } else {
+      if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) return fail('github_email_taken');
+      user = await prisma.user.create({ data: { email, name: ghUser.name || ghUser.login, ...profile } });
+    }
 
     await startSession(req, res, user);
     return res.redirect(`${env.WEB_URL}${safeNext(cookie.next)}`);

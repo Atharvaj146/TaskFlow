@@ -292,7 +292,16 @@ export async function purgeDemoAccounts(maxAgeHours = 24): Promise<number> {
     // A demo user created data in a real workspace: keep the history, strip the identity.
     logger.warn({ err }, 'demo purge fell back to anonymisation');
     await prisma.workspace.deleteMany({ where: { ownerId: { in: ids } } });
-    await prisma.user.updateMany({ where: { id: { in: ids } }, data: { isDemo: false, name: 'Deleted user', password: null } });
+    await prisma.workspaceMember.deleteMany({ where: { userId: { in: ids } } });
+    await prisma.refreshToken.deleteMany({ where: { userId: { in: ids } } });
+    await prisma.notification.deleteMany({ where: { userId: { in: ids } } });
+    await prisma.task.updateMany({ where: { assigneeId: { in: ids } }, data: { assigneeId: null } });
+    for (const id of ids) {
+      await prisma.user.update({
+        where: { id },
+        data: { isDemo: false, name: 'Deleted user', password: null, email: `deleted+${id}@deleted.taskflow` },
+      });
+    }
     return 0;
   }
 }
