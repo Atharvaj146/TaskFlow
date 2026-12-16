@@ -161,7 +161,8 @@ analytics, webhook signatures and idempotency, the public roadmap, and the demo 
 
 The live setup is **Vercel** (web) + **Render** (API and Redis) + **Neon** (Postgres), all on free tiers.
 
-1. **Neon** — create a project and copy the *pooled* connection string (`…?sslmode=require`).
+1. **Neon** — create a project and copy the *direct* connection string (connection pooling **off**, `…?sslmode=require`).
+   Prisma's migrations need a direct connection; one small API instance stays far below Neon's connection limit.
 2. **Render** — *New → Blueprint*, pick this repo. `render.yaml` creates the API service and a Redis instance and
    generates `JWT_ACCESS_SECRET` / `ENCRYPTION_KEY`. Fill in:
    - `DATABASE_URL` — the Neon string
@@ -169,8 +170,9 @@ The live setup is **Vercel** (web) + **Render** (API and Redis) + **Neon** (Post
    - `PUBLIC_API_URL` — the Render service URL
 
    Migrations run automatically on start.
-3. **Vercel** — import the repo with **Root Directory `web`**. Set `NEXT_PUBLIC_API_URL` to the Render URL and
-   `NEXT_PUBLIC_APP_URL` to the Vercel URL.
+3. **Vercel** — import the repo with **Root Directory `web`**. Set `NEXT_PUBLIC_API_URL` to the Render URL,
+   `NEXT_PUBLIC_APP_URL` to the Vercel URL and `ENABLE_EXPERIMENTAL_COREPACK=1` (uses the pnpm version pinned in
+   `package.json`). Then put the Vercel URL into `WEB_URL` / `ALLOWED_ORIGINS` on Render.
 4. **GitHub sign-in (optional)** — create a GitHub OAuth App with callback
    `https://<your-vercel-app>/api/auth/github/callback`, then set `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` on Render.
 
