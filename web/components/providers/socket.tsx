@@ -6,11 +6,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { getAccessToken, refreshAccessToken, subscribeAccessToken } from '@/lib/api';
-import { qk, removeBoardTask, upsertBoardTask } from '@/lib/queries';
+import { addCommentToCache, markTaskDeleted, qk, removeBoardTask, removeCommentFromCache, upsertBoardTask } from '@/lib/queries';
 import type { Board, Comment, Notification, Task } from '@/lib/types';
 import { useAuth } from './auth';
 
 type TaskEvent = { task: Task; projectId: string; workspaceId: string; actorId: string | null };
+type CommentEvent = { comment: Comment; taskId: string; projectId: string };
+
+/** Workspace ids the user just left or deleted themselves (no "lost access" error for those). */
+export const leavingWorkspaces = new Set<string>();
 
 const SocketContext = createContext<{ connected: boolean }>({ connected: false });
 
@@ -33,21 +37,24 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       withCredentials: true,
     });
 
+    let disposed = false;
     const reconnectWithFreshToken = async () => {
-      if (await refreshAccessToken()) socket.connect();
+      if ((await refreshAccessToken()) && !disposed && !socket.connected) socket.connect();
     };
 
     socket.on('connect', () => {
       setConnected(true);
       // Anything could have changed while we were offline.
-      qc.invalidateQueries({ predicate: (q) => ['board', 'task', 'comments', 'notifications'].includes(String(q.queryKey[0])) });
+      qc.invalidateQueries({
+        predicate: (q) => ['board', 'task', 'comments', 'notifications', 'workspace'].includes(String(q.queryKey[0])),
+      });
     });
     socket.on('disconnect', (reason) => {
       setConnected(false);
       if (reason === 'io server disconnect') void reconnectWithFreshToken();
     });
     socket.on('connect_error', (err) => {
-      if (/unauthor|token|jwt/i.test(err.message)) void reconnectWithFreshToken();
+      if (/^unauthorized/i.test(err.message)) void reconnectWithFreshToken();
     });
     socket.on('session:expired', () => void reconnectWithFreshToken());
 
@@ -61,24 +68,34 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       }
       qc.setQueryData<Task>(qk.task(task.id), (prev) => (prev && prev.version > task.version ? prev : task));
       void qc.invalidateQueries({ queryKey: qk.taskActivity(task.id) });
+      refreshProjectViews(projectId);
+    };
+    // Insights and the workspace feed are derived views: refetch them in the background.
+    const refreshProjectViews = (projectId: string) => {
+      void qc.invalidateQueries({ queryKey: ['insights', projectId] });
+      void qc.invalidateQueries({ queryKey: qk.history(projectId) });
+      void qc.invalidateQueries({ queryKey: ['ws-activity'] });
     };
 
     socket.on('task:created', apply(true));
     socket.on('task:updated', apply(false));
     socket.on('task:moved', apply(false));
-    socket.on('task:deleted', ({ taskId, projectId }: { taskId: string; projectId: string }) => {
+    socket.on('task:deleted', ({ taskId, projectId, workspaceId }: { taskId: string; projectId: string; workspaceId: string }) => {
       qc.setQueryData<Board>(qk.board(projectId), (b) => removeBoardTask(b, taskId));
-      qc.removeQueries({ queryKey: qk.task(taskId) });
+      markTaskDeleted(qc, taskId);
+      void qc.invalidateQueries({ queryKey: qk.projects(workspaceId) });
+      refreshProjectViews(projectId);
     });
 
-    socket.on('comment:created', ({ comment, taskId }: { comment: Comment; taskId: string }) =>
-      qc.setQueryData<Comment[]>(qk.comments(taskId), (list) => (list && !list.some((c) => c.id === comment.id) ? [...list, comment] : list))
-    );
-    socket.on('comment:updated', ({ comment, taskId }: { comment: Comment; taskId: string }) =>
+    socket.on('comment:created', ({ comment, taskId, projectId }: CommentEvent) => {
+      addCommentToCache(qc, projectId, taskId, comment);
+      void qc.invalidateQueries({ queryKey: ['ws-activity'] });
+    });
+    socket.on('comment:updated', ({ comment, taskId }: CommentEvent) =>
       qc.setQueryData<Comment[]>(qk.comments(taskId), (list) => list?.map((c) => (c.id === comment.id ? comment : c)))
     );
-    socket.on('comment:deleted', ({ commentId, taskId }: { commentId: string; taskId: string }) =>
-      qc.setQueryData<Comment[]>(qk.comments(taskId), (list) => list?.filter((c) => c.id !== commentId))
+    socket.on('comment:deleted', ({ commentId, taskId, projectId }: { commentId: string; taskId: string; projectId: string }) =>
+      removeCommentFromCache(qc, projectId, taskId, commentId)
     );
 
     const refreshProjects = ({ workspaceId }: { workspaceId: string }) => {
@@ -104,21 +121,40 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       void qc.invalidateQueries({ queryKey: qk.workspace(workspace.id) });
       void qc.invalidateQueries({ queryKey: qk.workspaces });
     });
+    // Members, roles or labels changed. Boards and tasks embed assignees and labels.
+    socket.on('workspace:changed', ({ workspaceId, scope }: { workspaceId: string; scope: 'members' | 'labels' }) => {
+      void qc.invalidateQueries({ queryKey: qk.workspace(workspaceId) });
+      void qc.invalidateQueries({ queryKey: qk.workspaces });
+      if (scope === 'members') void qc.invalidateQueries({ queryKey: qk.invites(workspaceId) });
+      void qc.invalidateQueries({ queryKey: ['board'] });
+      void qc.invalidateQueries({ queryKey: ['task'] });
+      void qc.invalidateQueries({ queryKey: ['ws-activity'] });
+    });
+    socket.on('board:changed', ({ projectId }: { projectId: string }) => {
+      void qc.invalidateQueries({ queryKey: qk.board(projectId) });
+      void qc.invalidateQueries({ queryKey: ['task'] });
+      refreshProjectViews(projectId);
+    });
+
     socket.on('workspace:access_revoked', ({ workspaceId }: { workspaceId: string }) => {
       void qc.invalidateQueries({ queryKey: qk.workspaces });
       qc.removeQueries({ queryKey: qk.workspace(workspaceId) });
-      if (window.location.pathname.startsWith(`/w/${workspaceId}`)) {
+      const byMe = leavingWorkspaces.delete(workspaceId);
+      if (!byMe && window.location.pathname.startsWith(`/w/${workspaceId}`)) {
         toast.error('You no longer have access to that workspace');
         router.replace('/dashboard');
       }
     });
 
-    // Reconnect with the new token after a refresh so the socket never outlives auth.
+    // The socket never outlives auth: drop it when the token goes, and bring it
+    // back as soon as a fresh token arrives (e.g. after a transient failure).
     const unsubscribe = subscribeAccessToken((token) => {
       if (!token) socket.disconnect();
+      else if (!socket.connected && !disposed) socket.connect();
     });
 
     return () => {
+      disposed = true;
       unsubscribe();
       socket.removeAllListeners();
       socket.disconnect();

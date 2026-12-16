@@ -7,7 +7,7 @@ import { STATUSES, STATUS_META } from '@/lib/constants';
 import { useHistory, useWorkspace } from '@/lib/queries';
 import { describeEvent, prepare, replayUntil, type ReplayTask } from '@/lib/replay';
 import type { UserSummary } from '@/lib/types';
-import { cn, formatDateTime, timeAgo } from '@/lib/utils';
+import { cn, formatDateTime, timeAgo, plural } from '@/lib/utils';
 import { Avatar, EmptyState, PriorityIcon, Skeleton, StatusIcon } from '@/components/ui/atoms';
 import { Button } from '@/components/ui/button';
 
@@ -122,7 +122,7 @@ export default function TimelinePage() {
           </div>
           <div className="min-w-0">
             <p className="tabular text-sm font-medium">{live ? 'Now' : formatDateTime(at)}</p>
-            <p className="text-2xs text-muted-foreground">{live ? 'Live board' : `${timeAgo(at)} · ${board.size} tasks existed`}</p>
+            <p className="text-2xs text-muted-foreground">{live ? 'Live board' : `${timeAgo(at)} · ${plural(board.size, 'task')} existed`}</p>
           </div>
           <span className="flex-1" />
           <Button
@@ -164,7 +164,7 @@ export default function TimelinePage() {
           />
           <div className="flex justify-between text-2xs text-muted-foreground">
             <span>{formatDateTime(start)}</span>
-            <span>{history.events.length.toLocaleString()} events</span>
+            <span>{plural(history.events.length, 'event')}</span>
             <span>Now</span>
           </div>
         </div>

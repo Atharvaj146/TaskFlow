@@ -6,7 +6,7 @@ import { AlertTriangle } from 'lucide-react';
 import { STATUS_META } from '@/lib/constants';
 import { useInsights } from '@/lib/queries';
 import type { Insights, TaskStatus } from '@/lib/types';
-import { cn, formatDay, hours } from '@/lib/utils';
+import { cn, formatDay, hours, plural } from '@/lib/utils';
 import { ChartCard, FlowChart, Legend, SERIES, Swatch, ThroughputChart } from '@/components/project/charts';
 import { Avatar, Skeleton } from '@/components/ui/atoms';
 
@@ -86,7 +86,7 @@ export default function InsightsPage() {
               <Stat
                 label="Cycle time (median)"
                 value={hours(data.cycleTime.p50Hours)}
-                hint={data.cycleTime.samples ? `85% within ${hours(data.cycleTime.p85Hours)} · ${data.cycleTime.samples} tasks` : 'Start → done; no samples yet'}
+                hint={data.cycleTime.samples ? `85% within ${hours(data.cycleTime.p85Hours)} · ${plural(data.cycleTime.samples, 'task')}` : 'Start → done; no samples yet'}
               />
               <Stat
                 label="Lead time (median)"

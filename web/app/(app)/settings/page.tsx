@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { ArrowLeft } from 'lucide-react';
-import { api, ApiError, errorMessage, setAccessToken } from '@/lib/api';
+import { api, ApiError, errorMessage } from '@/lib/api';
 import { LAST_WORKSPACE_KEY } from '@/lib/hooks';
 import type { User } from '@/lib/types';
 import { useAuth } from '@/components/providers/auth';
@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/input';
 
 export default function AccountSettings() {
-  const { user, setUser, logout } = useAuth();
+  const { user, setUser, clearSession } = useAuth();
   const router = useRouter();
   const [back, setBack] = useState('/dashboard');
   const [name, setName] = useState(user?.name ?? '');
@@ -134,8 +134,7 @@ export default function AccountSettings() {
                   setBusy('sessions');
                   try {
                     await api('/auth/logout-all', { method: 'POST' });
-                    setAccessToken(null);
-                    setUser(null);
+                    clearSession();
                     router.replace('/login');
                   } catch (err) {
                     toast.error(errorMessage(err));
@@ -167,7 +166,8 @@ export default function AccountSettings() {
         onConfirm={async () => {
           await api('/auth/me', { method: 'DELETE', body: { confirm: 'DELETE' } });
           localStorage.removeItem(LAST_WORKSPACE_KEY);
-          await logout().catch(() => undefined);
+          // The server already ended every session and cleared the cookie.
+          clearSession();
           router.replace('/');
         }}
       />

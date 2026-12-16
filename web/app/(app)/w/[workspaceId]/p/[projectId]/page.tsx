@@ -9,7 +9,9 @@ import type { TaskStatus } from '@/lib/types';
 import { BoardView } from '@/components/board/board';
 import { applyFilters, EMPTY_FILTERS, FilterBar, isFiltered, type Filters } from '@/components/board/filters';
 import { ListView } from '@/components/board/list-view';
-import { Skeleton } from '@/components/ui/atoms';
+import { EmptyState, Skeleton } from '@/components/ui/atoms';
+import { Button } from '@/components/ui/button';
+import { errorMessage } from '@/lib/api';
 
 const VIEW_KEY = 'tf:view';
 
@@ -21,7 +23,7 @@ export default function BoardPage() {
   const { user } = useAuth();
   const { canEdit } = useMyRole(workspaceId);
   const { data: workspace } = useWorkspace(workspaceId);
-  const { data: board, isLoading } = useBoard(workspaceId, projectId);
+  const { data: board, isLoading, error, refetch, isFetching } = useBoard(workspaceId, projectId);
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [view, setView] = useState<'board' | 'list'>('board');
 
@@ -53,7 +55,18 @@ export default function BoardPage() {
         }}
       />
       <div className="min-h-0 flex-1">
-        {isLoading || !board ? (
+        {error && !board ? (
+          <EmptyState
+            className="h-full"
+            title="Couldn't load the board"
+            description={errorMessage(error)}
+            action={
+              <Button loading={isFetching} onClick={() => void refetch()}>
+                Try again
+              </Button>
+            }
+          />
+        ) : isLoading || !board ? (
           <div className="flex gap-3 px-6 pt-10">
             {[0, 1, 2, 3].map((i) => (
               <div key={i} className="flex-1 space-y-2">

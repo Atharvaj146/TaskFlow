@@ -9,6 +9,7 @@ import { api, errorMessage } from '@/lib/api';
 import { LABEL_COLORS, LABEL_DOT, ROLE_HINT, ROLE_LABEL } from '@/lib/constants';
 import { useAuth } from '@/components/providers/auth';
 import { LAST_WORKSPACE_KEY, useMyRole } from '@/lib/hooks';
+import { leavingWorkspaces } from '@/components/providers/socket';
 import { qk, useInvites, useWorkspace } from '@/lib/queries';
 import type { Label, LabelColor, Role, Workspace } from '@/lib/types';
 import { cn, formatDate } from '@/lib/utils';
@@ -179,7 +180,14 @@ function Members({ workspace, isAdmin }: { workspace: Workspace; isAdmin: boolea
         description={removing?.self ? 'You will lose access until someone invites you again.' : 'Their open tasks become unassigned and they lose access immediately.'}
         confirmLabel={removing?.self ? 'Leave' : 'Remove'}
         onConfirm={async () => {
-          await api(`/workspaces/${workspace.id}/members/${removing!.id}`, { method: 'DELETE' });
+          // Our own leave also triggers "access revoked": don't show that as an error.
+          if (removing!.self) leavingWorkspaces.add(workspace.id);
+          try {
+            await api(`/workspaces/${workspace.id}/members/${removing!.id}`, { method: 'DELETE' });
+          } catch (err) {
+            leavingWorkspaces.delete(workspace.id);
+            throw err;
+          }
           if (removing!.self) {
             localStorage.removeItem(LAST_WORKSPACE_KEY);
             router.replace('/dashboard');
@@ -395,7 +403,14 @@ function Danger({ workspace, isOwner }: { workspace: Workspace; isOwner: boolean
         requireText={workspace.name}
         confirmLabel="Delete workspace"
         onConfirm={async () => {
-          await api(`/workspaces/${workspace.id}`, { method: 'DELETE', body: { confirmName: workspace.name } });
+          leavingWorkspaces.add(workspace.id);
+          try {
+            await api(`/workspaces/${workspace.id}`, { method: 'DELETE', body: { confirmName: workspace.name } });
+          } catch (err) {
+            leavingWorkspaces.delete(workspace.id);
+            throw err;
+          }
+          toast.success(`Deleted ${workspace.name}`);
           localStorage.removeItem(LAST_WORKSPACE_KEY);
           await qc.invalidateQueries({ queryKey: qk.workspaces });
           router.replace('/dashboard');

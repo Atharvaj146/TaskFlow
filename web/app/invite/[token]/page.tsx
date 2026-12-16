@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '@/lib/api';
 import { ROLE_HINT, ROLE_LABEL } from '@/lib/constants';
-import { qk } from '@/lib/queries';
+import { qk, useWorkspaces } from '@/lib/queries';
 import type { Role } from '@/lib/types';
 import { useAuth } from '@/components/providers/auth';
 import { Logo, Skeleton } from '@/components/ui/atoms';
@@ -25,7 +25,10 @@ export default function InvitePage() {
   const { token } = useParams<{ token: string }>();
   const router = useRouter();
   const qc = useQueryClient();
-  const { user, isLoading: authLoading } = useAuth();
+  const { user: sessionUser, isLoading: authLoading, logout } = useAuth();
+  // A demo sandbox is throwaway: it can't join real teams, so treat it like signed out.
+  const user = sessionUser && !sessionUser.isDemo ? sessionUser : null;
+  const { data: myWorkspaces } = useWorkspaces(Boolean(user));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { data: invite, isLoading, error: loadError } = useQuery({
@@ -48,6 +51,14 @@ export default function InvitePage() {
   };
 
   const next = encodeURIComponent(`/invite/${token}`);
+  const alreadyMember = Boolean(invite && myWorkspaces?.some((w) => w.id === invite.workspace.id));
+  const home = (
+    <p className="mt-6 text-sm">
+      <Link href={user ? '/dashboard' : '/'} className="font-medium text-foreground underline-offset-4 hover:underline">
+        {user ? 'Go to your workspaces' : 'Go to TaskFlow'}
+      </Link>
+    </p>
+  );
 
   return (
     <main className="flex min-h-screen items-center justify-center px-4">
@@ -62,11 +73,21 @@ export default function InvitePage() {
           <>
             <h1 className="mt-5 text-lg font-semibold">Invite not found</h1>
             <p className="mt-1 text-sm text-muted-foreground">Check the link, or ask for a new one.</p>
+            {home}
+          </>
+        ) : alreadyMember ? (
+          <>
+            <h1 className="mt-5 text-lg font-semibold">You&apos;re already in {invite.workspace.name}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">No need to join again.</p>
+            <Button variant="primary" size="lg" className="mt-6 w-full justify-center" onClick={() => router.push(`/w/${invite.workspace.id}`)}>
+              Open workspace
+            </Button>
           </>
         ) : !invite.valid ? (
           <>
             <h1 className="mt-5 text-lg font-semibold">This invite can&apos;t be used</h1>
             <p className="mt-1 text-sm text-muted-foreground">{invite.reason}. Ask {invite.invitedBy} for a new link.</p>
+            {home}
           </>
         ) : (
           <>
@@ -86,10 +107,25 @@ export default function InvitePage() {
                   <Button variant="primary" size="lg" className="w-full justify-center" loading={busy} onClick={accept}>
                     Join as {user.name}
                   </Button>
-                  <p className="text-center text-xs text-muted-foreground">Signed in as {user.email}</p>
+                  <p className="text-center text-xs text-muted-foreground">
+                    Signed in as {user.email}.{' '}
+                    <button
+                      type="button"
+                      className="font-medium text-foreground underline-offset-4 hover:underline"
+                      onClick={async () => {
+                        await logout().catch(() => undefined);
+                        router.push(`/login?next=${next}`);
+                      }}
+                    >
+                      Use another account
+                    </button>
+                  </p>
                 </>
               ) : (
                 <>
+                  {sessionUser?.isDemo && (
+                    <p className="text-center text-xs text-muted-foreground">Demo sandboxes can&apos;t join real workspaces.</p>
+                  )}
                   <Button variant="primary" size="lg" className="w-full justify-center" onClick={() => router.push(`/register?next=${next}`)}>
                     Create an account to join
                   </Button>

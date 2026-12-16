@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -74,7 +74,7 @@ export function CreateWorkspaceDialog({ open, onOpenChange }: { open: boolean; o
           </Field>
           {error && !error.details && <p className="text-sm text-danger">{error.message}</p>}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={busy} disabled={!name.trim()}>
@@ -155,7 +155,7 @@ export function CreateProjectDialog({
           </Field>
           {error && !error.details && <p className="text-sm text-danger">{error.message}</p>}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={busy} disabled={!name.trim()}>
@@ -188,14 +188,12 @@ export function ConfirmDialog({
 }) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
+  // However it closes (Cancel, Escape, success), the next opening starts empty.
+  useEffect(() => {
+    if (!open) setTyped('');
+  }, [open]);
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        if (!o) setTyped('');
-        onOpenChange(o);
-      }}
-    >
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
       <DialogContent title={title} description={description}>
         {requireText && (
           <Field label={`Type "${requireText}" to confirm`}>
@@ -203,7 +201,7 @@ export function ConfirmDialog({
           </Field>
         )}
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
