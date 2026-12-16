@@ -18,7 +18,7 @@ services:
       - key: NODE_VERSION
         value: "22"
       - key: DATABASE_URL
-        sync: false # Neon connection string (pooled), with ?sslmode=require
+        sync: false # Neon *direct* connection string (pooling off), with ?sslmode=require
       - key: REDIS_URL
         fromService:
           type: keyvalue
