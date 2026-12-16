@@ -24,10 +24,14 @@ export function RoadmapView({ slug, initial }: { slug: string; initial: Roadmap 
   const [pending, setPending] = useState<string | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
 
+  // Voting waits for this first call: it also sets the visitor cookie, so a quick
+  // first click can't mint a second identity and double-vote.
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     api<{ taskIds: string[] }>(`/public/roadmaps/${slug}/my-votes`, { skipAuthRetry: true })
       .then((r) => setVoted(new Set(r.taskIds)))
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setReady(true));
   }, [slug]);
 
   const vote = async (item: RoadmapItem) => {
@@ -95,7 +99,7 @@ export function RoadmapView({ slug, initial }: { slug: string; initial: Roadmap 
                       {col.key !== 'shipped' ? (
                         <button
                           onClick={() => vote(item)}
-                          disabled={pending === item.id}
+                          disabled={!ready || pending === item.id}
                           aria-pressed={mine}
                           aria-label={mine ? `Remove your vote for ${item.title}` : `Vote for ${item.title}`}
                           className={cn(
@@ -171,7 +175,7 @@ function FeedbackDialog({ slug, open, onOpenChange }: { slug: string; open: bool
       <DialogContent title="Suggest a feature" description="Tell the team what would make this better for you.">
         <form onSubmit={submit} className="space-y-3">
           <Field label="Idea" htmlFor="fb-title">
-            <Input id="fb-title" autoFocus required maxLength={140} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Export to CSV" />
+            <Input id="fb-title" autoFocus required minLength={3} maxLength={140} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Export to CSV" />
           </Field>
           <Field label="Details" htmlFor="fb-body">
             <Textarea id="fb-body" rows={4} maxLength={2000} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Optional — what problem would it solve?" />
@@ -192,7 +196,7 @@ function FeedbackDialog({ slug, open, onOpenChange }: { slug: string; open: bool
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={busy} disabled={!title.trim()}>
+            <Button type="submit" variant="primary" loading={busy} disabled={title.trim().length < 3}>
               Send suggestion
             </Button>
           </DialogFooter>

@@ -150,10 +150,14 @@ describe('Auth Endpoints Integration Tests', () => {
       expect(res.body).toHaveProperty('accessToken');
     });
 
-    it('should return 401 when no refresh cookie is present', async () => {
+    it('should answer 204 (signed out, not an error) when no refresh cookie is present', async () => {
       const res = await request(app).post('/auth/refresh');
+      expect(res.status).toBe(204);
+    });
+
+    it('should return 401 for an unknown refresh cookie', async () => {
+      const res = await request(app).post('/auth/refresh').set('Cookie', 'refreshToken=not-a-real-token');
       expect(res.status).toBe(401);
-      expect(res.body.error).toContain('Refresh token not found');
     });
   });
 

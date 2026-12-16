@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Kbd } from '@/components/ui/atoms';
-import { AssigneePicker, LabelsPicker, PriorityPicker, StatusPicker } from './pickers';
+import { AssigneePicker, DueDatePicker, LabelsPicker, PriorityPicker, StatusPicker } from './pickers';
 
 export function CreateTaskDialog({
   workspaceId,
@@ -37,7 +37,7 @@ export function CreateTaskDialog({
   const [priority, setPriority] = useState<Priority>('MEDIUM');
   const [assigneeId, setAssigneeId] = useState<string | null>(null);
   const [labelIds, setLabelIds] = useState<string[]>([]);
-  const [dueDate, setDueDate] = useState('');
+  const [dueDate, setDueDate] = useState<string | null>(null);
   const [isPublic, setIsPublic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [keepOpen, setKeepOpen] = useState(false);
@@ -50,7 +50,7 @@ export function CreateTaskDialog({
     setTitle('');
     setDescription('');
     setLabelIds([]);
-    setDueDate('');
+    setDueDate(null);
   };
 
   const submit = async (e?: React.FormEvent) => {
@@ -68,7 +68,7 @@ export function CreateTaskDialog({
           assigneeId,
           labelIds,
           isPublic,
-          dueDate: dueDate ? new Date(`${dueDate}T12:00:00`).toISOString() : undefined,
+          dueDate: dueDate ?? undefined,
         },
       });
       write(task);
@@ -118,13 +118,7 @@ export function CreateTaskDialog({
             <PriorityPicker value={priority} onChange={setPriority} />
             <AssigneePicker value={assigneeId} members={workspace?.members ?? []} onChange={setAssigneeId} />
             <LabelsPicker workspaceId={workspaceId} value={selectedLabels} labels={labels} onChange={setLabelIds} compact />
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              aria-label="Due date"
-              className="h-7 rounded-md bg-transparent px-2 text-sm text-muted-foreground outline-none hover:bg-muted"
-            />
+            <DueDatePicker value={dueDate} onChange={setDueDate} placeholder="Due date" />
             {roadmapEnabled && (
               <button
                 type="button"

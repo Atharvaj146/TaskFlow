@@ -145,7 +145,8 @@ export async function getInsights(projectId: string, days: number) {
     weeklyThroughput(projectId, since),
     workload(projectId),
     prisma.task.count({ where: { projectId, status: { not: TaskStatus.DONE } } }),
-    prisma.task.count({ where: { projectId, status: { not: TaskStatus.DONE }, dueDate: { lt: now } } }),
+    // Due dates are stored at local noon: a task is overdue once its whole due day has passed.
+    prisma.task.count({ where: { projectId, status: { not: TaskStatus.DONE }, dueDate: { lt: new Date(now.getTime() - 12 * 60 * 60 * 1000) } } }),
     prisma.task.count({ where: { projectId, status: TaskStatus.DONE, completedAt: { gte: since } } }),
     prisma.task.count({ where: { projectId, createdAt: { gte: since } } }),
     loadProjectEvents(projectId),

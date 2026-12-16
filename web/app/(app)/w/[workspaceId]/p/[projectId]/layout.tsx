@@ -45,7 +45,18 @@ export default function ProjectLayout({ children }: { children: React.ReactNode 
   };
 
   if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
-    return <EmptyState className="flex-1" title="Project not found" description="It may have been deleted." />;
+    return (
+      <EmptyState
+        className="flex-1"
+        title="Project not found"
+        description="It may have been deleted, or the link is wrong."
+        action={
+          <Button variant="primary" onClick={() => router.replace(`/w/${workspaceId}`)}>
+            Back to overview
+          </Button>
+        }
+      />
+    );
   }
 
   const tabs = [

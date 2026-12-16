@@ -20,9 +20,27 @@ export function useProviders() {
   });
 }
 
-function safeNext(value: string | null) {
-  return value && value.startsWith('/') && !value.startsWith('//') ? value : '/dashboard';
+/** Only ever redirect inside this site: rejects `//host`, `/\\host`, control characters and absolute URLs. */
+export function safeNext(value: string | null | undefined, fallback = '/dashboard') {
+  if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f]/.test(value)) return fallback;
+  try {
+    const base = 'http://taskflow.invalid';
+    const url = new URL(value, base);
+    return url.origin === base ? url.pathname + url.search + url.hash : fallback;
+  } catch {
+    return fallback;
+  }
 }
+
+const OAUTH_ERRORS: Record<string, string> = {
+  github_disabled: 'GitHub sign-in is not available right now.',
+  github_state: 'The GitHub sign-in expired or was opened in another tab. Please try again.',
+  github_token: 'GitHub did not complete the sign-in. Please try again.',
+  github_email: 'Your GitHub account needs a verified email address.',
+  github_email_taken:
+    'An account with your GitHub email already exists. Sign in with your password, then connect GitHub from account settings.',
+  github_failed: 'GitHub sign-in failed. Please try again.',
+};
 
 const WAKING = 'Waking up the free-tier server — the first request can take up to a minute.';
 
@@ -48,6 +66,10 @@ export function DemoButton({ className, size = 'lg' }: { className?: string; siz
               router.push('/dashboard');
               return;
             }
+            if (user && !window.confirm(`Starting the demo signs you out of ${user.name}'s account. Continue?`)) {
+              setBusy(false);
+              return;
+            }
             const { workspaceId } = await startDemo();
             router.push(`/w/${workspaceId}`);
           } catch (err) {
@@ -68,14 +90,16 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const router = useRouter();
   const params = useSearchParams();
   const next = safeNext(params.get('next'));
-  const { login, register, logout, user } = useAuth();
-  const [leavingDemo, setLeavingDemo] = useState(false);
-  const inDemo = Boolean(user?.isDemo) || leavingDemo;
+  const { login, register, user } = useAuth();
+  const inDemo = Boolean(user?.isDemo);
   const { data: providers } = useProviders();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<ApiError | null>(params.get('error') ? new ApiError(params.get('error')!, 400) : null);
+  const oauthError = params.get('error');
+  const [error, setError] = useState<ApiError | null>(
+    oauthError ? new ApiError(OAUTH_ERRORS[oauthError] ?? 'Sign-in failed. Please try again.', 400) : null
+  );
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const slow = useSlow(busy && !done);
@@ -89,18 +113,14 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
     setBusy(true);
     setError(null);
     try {
-      // Leaving the sandbox: end the demo session first so it can't linger.
-      if (inDemo) {
-        setLeavingDemo(true);
-        await logout().catch(() => undefined);
-      }
+      // Signing in from the demo: the server ends the sandbox session in the same step,
+      // so a mistyped password never loses the demo.
       if (mode === 'login') await login(email, password);
       else await register(name, email, password);
       setDone(true);
       router.replace(next);
     } catch (err) {
       setError(err instanceof ApiError ? err : new ApiError(errorMessage(err), 0));
-      setLeavingDemo(false);
       setBusy(false);
     }
   };

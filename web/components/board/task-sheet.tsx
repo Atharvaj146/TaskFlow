@@ -3,20 +3,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { CalendarDays, GitMerge, GitPullRequest, Globe, Link2, MoreHorizontal, Trash2, X } from 'lucide-react';
+import { GitMerge, GitPullRequest, Globe, Link2, MoreHorizontal, Trash2, X } from 'lucide-react';
 import { api, ApiError, errorMessage } from '@/lib/api';
 import { STATUS_META, PRIORITY_META } from '@/lib/constants';
 import { useAuth } from '@/components/providers/auth';
 import { useMyRole } from '@/lib/hooks';
-import { projectPath, qk, removeBoardTask, useComments, useTask, useTaskActivity, useTaskCacheWriter, useWorkspace } from '@/lib/queries';
+import {
+  addCommentToCache,
+  markTaskDeleted,
+  projectPath,
+  qk,
+  removeBoardTask,
+  removeCommentFromCache,
+  useComments,
+  useTask,
+  useTaskActivity,
+  useTaskCacheWriter,
+  useTaskDeleted,
+  useWorkspace,
+} from '@/lib/queries';
 import type { Activity, Board, Comment, Member, Task } from '@/lib/types';
-import { cn, dueState, formatDate, formatDateTime, timeAgo } from '@/lib/utils';
+import { cn, formatDateTime, timeAgo } from '@/lib/utils';
 import { Avatar, Skeleton } from '@/components/ui/atoms';
 import { Button } from '@/components/ui/button';
 import { Sheet } from '@/components/ui/dialog';
 import { Menu, MenuContent, MenuItem, MenuTrigger, Tooltip } from '@/components/ui/menu';
 import { ConfirmDialog } from '@/components/app/dialogs';
-import { AssigneePicker, LabelsPicker, PriorityPicker, StatusPicker } from './pickers';
+import { AssigneePicker, DueDatePicker, LabelsPicker, PriorityPicker, StatusPicker } from './pickers';
 
 type Patch = Partial<Pick<Task, 'title' | 'description' | 'status' | 'priority' | 'assigneeId' | 'dueDate' | 'isPublic'>> & { labelIds?: string[] };
 
@@ -62,12 +75,18 @@ function TaskDetail({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [tab, setTab] = useState<'comments' | 'activity'>('comments');
 
-  const save = async (patch: Patch) => {
-    if (!task) return;
+  const deleted = useTaskDeleted(taskId);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+
+  // Saves run one after another and each sends the newest known version, so a
+  // quick second edit never collides with our own first one.
+  const send = async (patch: Patch) => {
+    const current = qc.getQueryData<Task>(qk.task(taskId)) ?? task;
+    if (!current) return;
     try {
-      const { task: updated } = await api<{ task: Task }>(`${projectPath(workspaceId, projectId)}/tasks/${task.id}`, {
+      const { task: updated } = await api<{ task: Task }>(`${projectPath(workspaceId, projectId)}/tasks/${taskId}`, {
         method: 'PATCH',
-        body: { ...patch, version: task.version },
+        body: { ...patch, version: current.version },
       });
       write(updated);
     } catch (err) {
@@ -78,13 +97,29 @@ function TaskDetail({
       } else toast.error(errorMessage(err));
     }
   };
+  const save = (patch: Patch) => {
+    queue.current = queue.current.then(() => send(patch));
+    return queue.current;
+  };
 
   const remove = async () => {
     await api(`${projectPath(workspaceId, projectId)}/tasks/${taskId}`, { method: 'DELETE' });
     qc.setQueryData<Board>(qk.board(projectId), (b) => removeBoardTask(b, taskId));
+    markTaskDeleted(qc, taskId);
     toast.success(`Deleted ${task?.key ?? 'task'}`);
     onClose();
   };
+
+  if (deleted && !confirmDelete) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        This task was deleted.
+        <Button size="sm" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -106,7 +141,8 @@ function TaskDetail({
     );
   }
 
-  const canDelete = isAdmin || task.creatorId === user?.id;
+  // The API only lets editors delete (admins always, members their own tasks).
+  const canDelete = isAdmin || (canEdit && task.creatorId === user?.id);
   const members = workspace?.members ?? [];
   const property = 'grid grid-cols-[96px_1fr] items-center gap-2 text-sm';
   const propertyLabel = 'text-muted-foreground';
@@ -149,8 +185,8 @@ function TaskDetail({
 
       <div className="scrollbar-thin flex-1 overflow-y-auto">
         <div className="px-6 pb-4 pt-5">
-          <EditableTitle key={`t${task.version}`} value={task.title} disabled={!canEdit} onSave={(title) => save({ title })} />
-          <EditableDescription key={`d${task.version}`} value={task.description ?? ''} disabled={!canEdit} onSave={(description) => save({ description: description || null })} />
+          <EditableTitle value={task.title} disabled={!canEdit} onSave={(title) => save({ title })} />
+          <EditableDescription value={task.description ?? ''} disabled={!canEdit} onSave={(description) => save({ description: description || null })} />
         </div>
 
         <div className="mx-6 space-y-1.5 rounded-lg border bg-subtle p-3">
@@ -186,31 +222,8 @@ function TaskDetail({
           </div>
           <div className={property}>
             <span className={propertyLabel}>Due date</span>
-            <div className="flex items-center gap-1">
-              <label
-                className={cn(
-                  'relative flex h-7 items-center gap-2 rounded-md px-2 text-sm focus-within:ring-2 focus-within:ring-ring',
-                  canEdit && 'cursor-pointer hover:bg-muted',
-                  !task.dueDate ? 'text-muted-foreground' : dueState(task.dueDate, task.status === 'DONE') === 'overdue' && 'text-danger'
-                )}
-              >
-                <CalendarDays className="h-3.5 w-3.5" />
-                {task.dueDate ? formatDate(task.dueDate) : 'No due date'}
-                <input
-                  type="date"
-                  aria-label="Due date"
-                  disabled={!canEdit}
-                  value={task.dueDate ? task.dueDate.slice(0, 10) : ''}
-                  onClick={(e) => e.currentTarget.showPicker?.()}
-                  onChange={(e) => save({ dueDate: e.target.value ? new Date(`${e.target.value}T12:00:00`).toISOString() : null })}
-                  className="absolute inset-0 cursor-pointer opacity-0 disabled:cursor-default"
-                />
-              </label>
-              {task.dueDate && canEdit && (
-                <Button size="icon-sm" variant="ghost" aria-label="Clear due date" onClick={() => save({ dueDate: null })}>
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              )}
+            <div>
+              <DueDatePicker value={task.dueDate} done={task.status === 'DONE'} disabled={!canEdit} onChange={(dueDate) => save({ dueDate })} />
             </div>
           </div>
           {roadmapEnabled && (
@@ -279,10 +292,29 @@ function TaskDetail({
   );
 }
 
-function EditableTitle({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (v: string) => void }) {
+/** Follow outside changes to `value`, but never while the person is typing. */
+function useDraft(value: string) {
   const [draft, setDraft] = useState(value);
+  const editing = useRef(false);
+  useEffect(() => {
+    if (!editing.current) setDraft(value);
+  }, [value]);
+  const focusProps = {
+    onFocus: () => {
+      editing.current = true;
+    },
+  };
+  const endEditing = () => {
+    editing.current = false;
+  };
+  return { draft, setDraft, focusProps, endEditing };
+}
+
+function EditableTitle({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (v: string) => void }) {
+  const { draft, setDraft, focusProps, endEditing } = useDraft(value);
   return (
     <textarea
+      {...focusProps}
       value={draft}
       disabled={disabled}
       rows={1}
@@ -293,6 +325,7 @@ function EditableTitle({ value, disabled, onSave }: { value: string; disabled: b
         if (e.key === 'Escape') setDraft(value);
       }}
       onBlur={() => {
+        endEditing();
         const next = draft.trim();
         if (next && next !== value) onSave(next);
         else setDraft(value);
@@ -304,7 +337,7 @@ function EditableTitle({ value, disabled, onSave }: { value: string; disabled: b
 }
 
 function EditableDescription({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (v: string) => void }) {
-  const [draft, setDraft] = useState(value);
+  const { draft, setDraft, focusProps, endEditing } = useDraft(value);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -315,12 +348,16 @@ function EditableDescription({ value, disabled, onSave }: { value: string; disab
   }, [draft]);
   return (
     <textarea
+      {...focusProps}
       ref={ref}
       value={draft}
       disabled={disabled}
       maxLength={10000}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => draft.trim() !== value.trim() && onSave(draft.trim())}
+      onBlur={() => {
+        endEditing();
+        if (draft.trim() !== value.trim()) onSave(draft.trim());
+      }}
       placeholder={disabled ? 'No description' : 'Add a description…'}
       className="mt-3 min-h-[60px] w-full resize-none bg-transparent text-sm leading-relaxed text-foreground/90 outline-none placeholder:text-muted-foreground/60"
       aria-label="Description"
@@ -330,10 +367,24 @@ function EditableDescription({ value, disabled, onSave }: { value: string; disab
 
 // ─── Comments ────────────────────────────────────────────────────────────────
 
+/** `@Name` matcher that prefers the longest name, so "@Samantha" never also mentions "Sam". */
+function mentionPattern(members: Member[]) {
+  const names = [...new Set(members.map((m) => m.user.name))].sort((a, b) => b.length - a.length);
+  if (!names.length) return null;
+  return new RegExp(`(@(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}))`, 'g');
+}
+
+function mentionedIds(body: string, members: Member[], selfId?: string) {
+  const pattern = mentionPattern(members);
+  if (!pattern) return [];
+  const names = new Set([...body.matchAll(pattern)].map((m) => m[1]!.slice(1)));
+  return members.filter((m) => names.has(m.user.name) && m.userId !== selfId).map((m) => m.userId);
+}
+
 function renderBody(body: string, members: Member[]) {
-  const names = members.map((m) => m.user.name).sort((a, b) => b.length - a.length);
-  if (!names.length) return body;
-  const pattern = new RegExp(`(@(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}))`, 'g');
+  const names = members.map((m) => m.user.name);
+  const pattern = mentionPattern(members);
+  if (!pattern) return body;
   return body.split(pattern).map((part, i) =>
     part.startsWith('@') && names.includes(part.slice(1)) ? (
       <span key={i} className="rounded bg-accent/10 px-0.5 font-medium text-accent">
@@ -402,11 +453,10 @@ function Comments({
   const submit = async () => {
     if (!body.trim() || busy) return;
     setBusy(true);
-    const mentionIds = members.filter((m) => body.includes(`@${m.user.name}`)).map((m) => m.userId);
+    const mentionIds = mentionedIds(body, members, user?.id);
     try {
       const { comment } = await api<{ comment: Comment }>(base, { method: 'POST', body: { body, mentionIds } });
-      qc.setQueryData<Comment[]>(qk.comments(task.id), (list) => (list && !list.some((c) => c.id === comment.id) ? [...list, comment] : list));
-      qc.setQueryData<Task>(qk.task(task.id), (t) => (t ? { ...t, commentCount: t.commentCount + 1 } : t));
+      addCommentToCache(qc, projectId, task.id, comment);
       setBody('');
     } catch (err) {
       toast.error(errorMessage(err));
@@ -418,7 +468,7 @@ function Comments({
   const remove = async (id: string) => {
     try {
       await api(`${base}/${id}`, { method: 'DELETE' });
-      qc.setQueryData<Comment[]>(qk.comments(task.id), (list) => list?.filter((c) => c.id !== id));
+      removeCommentFromCache(qc, projectId, task.id, id);
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -439,7 +489,7 @@ function Comments({
                   <time className="text-2xs text-muted-foreground" title={formatDateTime(c.createdAt)}>
                     {timeAgo(c.createdAt)}
                   </time>
-                  {(c.author.id === user?.id || isAdmin) && (
+                  {((c.author.id === user?.id && canEdit) || isAdmin) && (
                     <button onClick={() => remove(c.id)} className="ml-auto text-2xs text-muted-foreground opacity-0 hover:text-danger group-hover:opacity-100">
                       Delete
                     </button>
@@ -505,7 +555,7 @@ function Comments({
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit();
               }}
               placeholder="Leave a comment… use @ to mention"
-              className="block w-full resize-none bg-transparent px-3 py-2.5 text-sm outline-none placeholder:text-muted-foreground/70"
+              className="block w-full resize-none bg-transparent px-3 py-2.5 text-sm outline-none placeholder:text-muted-foreground/70 focus-visible:ring-0 focus-visible:ring-offset-0"
             />
             <div className="flex justify-end px-2 pb-2">
               <Button size="sm" variant="primary" loading={busy} disabled={!body.trim()} onClick={submit}>

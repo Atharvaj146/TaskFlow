@@ -197,10 +197,16 @@ function Roadmap({ workspaceId, project, canManage }: { workspaceId: string; pro
                   void update({ publicSlug: slug });
                 }}
               >
-                <Field label="Custom address" className="flex-1" hint="Lowercase letters, numbers and dashes.">
-                  <Input value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} className="font-mono" />
+                <Field
+                  label="Custom address"
+                  htmlFor="roadmap-slug"
+                  className="flex-1"
+                  hint="3–60 lowercase letters, numbers and single dashes."
+                  error={slug && !SLUG_RE.test(slug) ? 'Use lowercase letters, numbers and single dashes (3–60).' : undefined}
+                >
+                  <Input id="roadmap-slug" value={slug} maxLength={60} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'))} className="font-mono" />
                 </Field>
-                <Button type="submit" size="md" className="mb-[22px]" disabled={slug === project.publicSlug}>
+                <Button type="submit" size="md" className="mb-[22px]" disabled={slug === project.publicSlug || !SLUG_RE.test(slug)}>
                   Save
                 </Button>
               </form>
@@ -211,6 +217,10 @@ function Roadmap({ workspaceId, project, canManage }: { workspaceId: string; pro
     </Section>
   );
 }
+
+/** Same rules as the API (owner: letters, digits, dashes; repo may also use . and _). */
+const REPO_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+const SLUG_RE = /^(?=.{3,60}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function GithubSection({ workspaceId, projectId, canManage }: { workspaceId: string; projectId: string; canManage: boolean }) {
   const qc = useQueryClient();
@@ -256,10 +266,15 @@ function GithubSection({ workspaceId, projectId, canManage }: { workspaceId: str
             void connect(repo);
           }}
         >
-          <Field label="Repository" className="flex-1">
-            <Input value={repo} disabled={!canManage} placeholder="owner/repository" onChange={(e) => setRepo(e.target.value.trim())} />
+          <Field
+            label="Repository"
+            htmlFor="gh-repo"
+            className="flex-1"
+            error={repo && repo.includes('/') && !REPO_RE.test(repo) ? 'Use owner/repository (owner: letters, numbers, dashes)' : undefined}
+          >
+            <Input id="gh-repo" value={repo} disabled={!canManage} placeholder="owner/repository" onChange={(e) => setRepo(e.target.value.trim())} />
           </Field>
-          <Button type="submit" variant="primary" loading={busy} disabled={!canManage || !/^[\w.-]+\/[\w.-]+$/.test(repo)}>
+          <Button type="submit" variant="primary" loading={busy} disabled={!canManage || !REPO_RE.test(repo)}>
             <GithubIcon className="h-3.5 w-3.5" /> Connect
           </Button>
         </form>

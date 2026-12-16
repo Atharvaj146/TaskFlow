@@ -2,13 +2,14 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { ROLE_LABEL } from '@/lib/constants';
 import { useParams } from 'next/navigation';
 import { FolderKanban, Globe, GitBranch, Plus, UserPlus } from 'lucide-react';
 import { useAuth } from '@/components/providers/auth';
 import { useMyRole } from '@/lib/hooks';
 import { useProjects, useWorkspace, useWorkspaceActivity } from '@/lib/queries';
 import type { Activity, Project } from '@/lib/types';
-import { timeAgo } from '@/lib/utils';
+import { plural, timeAgo } from '@/lib/utils';
 import { PageHeader } from '@/components/app/page-header';
 import { CreateProjectDialog } from '@/components/app/dialogs';
 import { describeActivity } from '@/components/board/task-sheet';
@@ -31,7 +32,7 @@ function ProjectCard({ project, workspaceId }: { project: Project; workspaceId: 
       <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm text-muted-foreground">{project.description || 'No description'}</p>
       <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
         <Avatar user={project.owner} size={16} />
-        <span>{project._count.tasks} tasks</span>
+        <span>{plural(project._count.tasks, 'task')}</span>
         {project._count.feedback > 0 && <span className="text-accent">· {project._count.feedback} new feedback</span>}
       </div>
     </Link>
@@ -99,7 +100,7 @@ export default function WorkspaceOverview() {
         <div className="mx-auto max-w-5xl px-4 py-8 md:px-6">
           <h2 className="text-xl font-semibold tracking-tight">Good to see you, {user?.name.split(' ')[0]}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {workspace ? `${workspace.name} · ${members.length} member${members.length === 1 ? '' : 's'} · ${projects?.length ?? 0} projects` : ' '}
+            {workspace ? `${workspace.name} · ${members.length} member${members.length === 1 ? '' : 's'} · ${projects?.length ?? 0} project${projects?.length === 1 ? '' : 's'}` : ' '}
           </p>
 
           <section className="mt-8">
@@ -174,7 +175,9 @@ export default function WorkspaceOverview() {
                   <li key={m.id} className="flex items-center gap-2.5 text-sm">
                     <Avatar user={m.user} size={22} />
                     <span className="flex-1 truncate">{m.user.name}</span>
-                    <span className="text-2xs capitalize text-muted-foreground">{m.role.toLowerCase()}</span>
+                    <span className="text-2xs text-muted-foreground">
+                      {m.userId === workspace?.ownerId ? 'Owner' : ROLE_LABEL[m.role]}
+                    </span>
                   </li>
                 ))}
               </ul>

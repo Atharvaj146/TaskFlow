@@ -41,10 +41,26 @@ export function formatDateTime(value: string | number | Date) {
 /** Due-date state used for colouring: overdue, due within 2 days, or later. */
 export function dueState(due: string | null, done: boolean): 'overdue' | 'soon' | 'later' | null {
   if (!due || done) return null;
-  const ms = new Date(due).getTime() - Date.now();
+  // A task is due by the end of its due day, in the viewer's own time zone.
+  const d = new Date(due);
+  const endOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
+  const ms = endOfDay - Date.now();
   if (ms < 0) return 'overdue';
   if (ms < 2 * 24 * 3600 * 1000) return 'soon';
   return 'later';
+}
+
+/** `YYYY-MM-DD` for an `<input type="date">`, in local time (not UTC). */
+export function toDateInput(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Due dates are stored at local noon of the picked day, so every time zone shows the same date. */
+export function fromDateInput(value: string): string | null {
+  return value ? new Date(`${value}T12:00:00`).toISOString() : null;
 }
 
 export function hours(value: number | null): string {
@@ -64,3 +80,8 @@ export function slugify(value: string) {
 
 /** Format a calendar day ("2026-12-01") without the UTC-midnight timezone shift. */
 export const formatDay = (ymd: string) => formatDate(`${ymd.slice(0, 10)}T12:00:00`);
+
+/** "1 task", "3 tasks". */
+export function plural(n: number, word: string, many = `${word}s`) {
+  return `${n.toLocaleString()} ${n === 1 ? word : many}`;
+}

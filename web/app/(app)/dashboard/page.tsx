@@ -17,7 +17,7 @@ import { Field, Input } from '@/components/ui/input';
 export default function DashboardPage() {
   const router = useRouter();
   const qc = useQueryClient();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const { data: workspaces, isLoading } = useWorkspaces();
   const [name, setName] = useState('');
   const [error, setError] = useState('');
@@ -46,7 +46,8 @@ export default function DashboardPage() {
       const suffix = Math.random().toString(36).slice(2, 6);
       const { workspace } = await api<{ workspace: Workspace }>('/workspaces', {
         method: 'POST',
-        body: { name, slug: `${slugify(name) || 'team'}-${suffix}` },
+        // The server caps slugs at 50 characters: 45 + '-' + 4.
+        body: { name, slug: `${slugify(name).slice(0, 45).replace(/-+$/, '') || 'team'}-${suffix}` },
       });
       await qc.invalidateQueries({ queryKey: qk.workspaces });
       router.replace(`/w/${workspace.id}`);
@@ -72,6 +73,19 @@ export default function DashboardPage() {
             Create workspace
           </Button>
         </form>
+        <p className="mt-8 text-center text-xs text-muted-foreground">
+          Signed in as {user?.email}.{' '}
+          <button
+            type="button"
+            className="font-medium text-foreground underline-offset-4 hover:underline"
+            onClick={async () => {
+              await logout().catch(() => undefined);
+              router.replace('/login');
+            }}
+          >
+            Sign out
+          </button>
+        </p>
       </div>
     </main>
   );
