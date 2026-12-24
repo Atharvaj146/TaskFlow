@@ -9,7 +9,7 @@ GitHub pull-request automation and public roadmaps your users can vote on.
 
 [![CI](https://github.com/Atharvaj146/TaskFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/Atharvaj146/TaskFlow/actions/workflows/ci.yml)
 
-**[Live app](#deployment)** · **[Try the demo](#deployment)** (one click, no sign-up) · [Architecture](#architecture) · [Run locally](#run-locally)
+**[Live app and demo](https://task-flow-blue-iota-97.vercel.app)** (one click, no sign-up) · [Architecture](#architecture) · [Run locally](#run-locally)
 
 </div>
 
